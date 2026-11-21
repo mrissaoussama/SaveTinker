@@ -32,7 +32,9 @@ struct Settings {
     std::vector<SaveLocation> saveLocations;
 };
 
-Settings loadSettings(const std::filesystem::path& path);
+// `defaultRepos` fill the repository list when the file has none yet (first start). Once saved, the list is
+// the user's: removing a default repository keeps it removed.
+Settings loadSettings(const std::filesystem::path& path, const std::vector<std::string>& defaultRepos = {});
 bool saveSettings(const std::filesystem::path& path, const Settings& settings);
 
 }

@@ -16,13 +16,18 @@
 #ifndef SAVETINKER_UPDATE_REPO
 #define SAVETINKER_UPDATE_REPO ""
 #endif
+#ifndef SAVETINKER_DEFAULT_REPO
+#define SAVETINKER_DEFAULT_REPO ""
+#endif
 
 namespace app {
 
 namespace {
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__)
 constexpr const char* kAppAsset = "SaveTinker.nro";
+#elif defined(__3DS__)
+constexpr const char* kAppAsset = "SaveTinker.3dsx";
 #else
 constexpr const char* kAppAsset = "SaveTinker.exe";
 #endif
@@ -38,10 +43,10 @@ App::App(System& system, bool consoleGlyphs)
       consoleGlyphs_(consoleGlyphs),
       platform_(std::make_unique<st::FileSavePlatform>(system.createPlatform())),
       settingsPath_(platform_->dataRoot() / "settings.json"),
-      settings_(st::loadSettings(settingsPath_)),
+      settings_(st::loadSettings(settingsPath_, {SAVETINKER_DEFAULT_REPO})),
       editors_(platform_->dataRoot() / "editors"),
       backups_(platform_->dataRoot() / "backups"),
-      http_(std::make_unique<st::CurlHttpClient>("SaveTinker/" SAVETINKER_VERSION)),
+      http_(std::make_unique<st::CurlHttpClient>("SaveTinker/" SAVETINKER_VERSION, system.caBundle())),
       repoManager_(*http_, platform_->dataRoot() / "cache" / "repos"),
       updater_(*http_, SAVETINKER_UPDATE_REPO, SAVETINKER_VERSION, kAppAsset) {
     std::error_code ignored;
@@ -57,6 +62,10 @@ App::App(System& system, bool consoleGlyphs)
 }
 
 App::~App() = default;
+
+std::string defaultRepoUrl() {
+    return SAVETINKER_DEFAULT_REPO;
+}
 
 void App::saveSettings() {
     if (!st::saveSettings(settingsPath_, settings_)) toast(tr("Could not save settings"), true);

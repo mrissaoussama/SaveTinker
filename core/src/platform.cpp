@@ -50,11 +50,20 @@ std::string SaveInfo::slotName() const {
 DirectorySaveMount::DirectorySaveMount(fs::path root, CommitHook commitHook, std::uint64_t chunkSize, bool atomicWrites)
     : root_(std::move(root)), commitHook_(std::move(commitHook)), chunkSize_(chunkSize), atomicWrites_(atomicWrites) {}
 
+bool isSafeSavePath(std::string_view path) {
+    if (path.empty() || path.front() == '/' || path.find('\\') != std::string_view::npos || path.find(':') != std::string_view::npos)
+        return false;
+    try {
+        const fs::path relative = fs::path(path).lexically_normal();
+        return !relative.empty() && !relative.is_absolute() && *relative.begin() != ".." && *relative.begin() != ".";
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 fs::path DirectorySaveMount::resolve(const std::string& path) const {
-    const fs::path relative = fs::path(path).lexically_normal();
-    if (relative.is_absolute() || relative.empty() || *relative.begin() == "..")
-        throw std::invalid_argument("path escapes save root: " + path);
-    return root_ / relative;
+    if (!isSafeSavePath(path)) throw std::invalid_argument("path escapes save root: " + path);
+    return root_ / fs::path(path).lexically_normal();
 }
 
 std::vector<SaveFileEntry> DirectorySaveMount::listFiles() {
@@ -91,19 +100,30 @@ void DirectorySaveMount::write(const std::string& path, ByteView data) {
         fs::rename(temporary, target);
         return;
     }
-    // Large writes are split and committed in between so the save journal does not overflow.
-    const std::uint64_t step = chunkSize_ ? chunkSize_ : std::max<std::uint64_t>(data.size(), 1);
+    // The save journal holds `chunkSize_` bytes between commits, counted across every file written since the
+    // last commit. A file that fits is written whole within one commit, so it is never left half written; only a
+    // file larger than the journal is split, and then the backup made before the write is the way back.
+    const bool budgeted = chunkSize_ > 0 && commitHook_;
+    if (budgeted && uncommitted_ > 0 && uncommitted_ + data.size() > chunkSize_) {
+        commitHook_();
+        uncommitted_ = 0;
+    }
     std::uint64_t written = 0;
     do {
+        if (budgeted && uncommitted_ >= chunkSize_) {
+            commitHook_();
+            uncommitted_ = 0;
+        }
         const auto mode = std::ios::binary | (written == 0 ? std::ios::trunc : std::ios::app);
         std::ofstream stream(target, mode);
         if (!stream) throw std::runtime_error("cannot write " + path);
-        const auto length = std::min<std::uint64_t>(step, data.size() - written);
+        const std::uint64_t room = budgeted ? chunkSize_ - uncommitted_ : data.size() - written;
+        const auto length = std::min<std::uint64_t>(room, data.size() - written);
         stream.write(reinterpret_cast<const char*>(data.data() + written), static_cast<std::streamsize>(length));
         stream.close();
         if (!stream) throw std::runtime_error("write failed for " + path);
         written += length;
-        if (written < data.size() && commitHook_) commitHook_();
+        uncommitted_ += length;
     } while (written < data.size());
 }
 
@@ -113,6 +133,7 @@ void DirectorySaveMount::remove(const std::string& path) {
 
 void DirectorySaveMount::commit() {
     if (commitHook_) commitHook_();
+    uncommitted_ = 0;
 }
 
 std::expected<std::shared_ptr<GameData>, std::string> Platform::openGameData(const std::string&) {

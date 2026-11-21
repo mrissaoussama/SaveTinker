@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <stdexcept>
 #include <switch.h>
 
 #include "savetinker/manifest.hpp"
@@ -60,11 +61,23 @@ FsSaveDataType typeFromKind(SaveKind kind) {
     return FsSaveDataType_Account;
 }
 
+// Every save goes through the one device name, so only one may be open at a time: a second mount would fail,
+// and closing either would unmount the other.
+bool saveMounted = false;
+
 class SwitchSaveMount : public DirectorySaveMount {
 public:
     explicit SwitchSaveMount(std::uint64_t chunkSize)
-        : DirectorySaveMount(std::string(kMountName) + ":/", [] { fsdevCommitDevice(kMountName); }, chunkSize) {}
-    ~SwitchSaveMount() override { fsdevUnmountDevice(kMountName); }
+        : DirectorySaveMount(std::string(kMountName) + ":/", [] {
+              if (const Result rc = fsdevCommitDevice(kMountName); R_FAILED(rc))
+                  throw std::runtime_error("commit failed: " + formatResult(rc));
+          }, chunkSize) {
+        saveMounted = true;
+    }
+    ~SwitchSaveMount() override {
+        fsdevUnmountDevice(kMountName);
+        saveMounted = false;
+    }
 };
 
 }
@@ -199,6 +212,7 @@ std::optional<std::string> SwitchPlatform::runningTitleId() {
 std::expected<std::unique_ptr<SaveMount>, std::string> SwitchPlatform::mount(const SaveInfo& save) {
     if (auto running = runningTitleId(); running && (running->empty() || *running == save.titleId))
         return std::unexpected("the game is still running; close it from the HOME menu first");
+    if (saveMounted) return std::unexpected("another save is still open");
 
     FsSaveDataAttribute attribute{};
     attribute.application_id = parseTitleId(save.titleId);
@@ -208,7 +222,10 @@ std::expected<std::unique_ptr<SaveMount>, std::string> SwitchPlatform::mount(con
     FsFileSystem fileSystem;
     const Result rc = fsOpenSaveDataFileSystem(&fileSystem, FsSaveDataSpaceId_User, &attribute);
     if (R_FAILED(rc)) return std::unexpected("cannot open save data: " + formatResult(rc));
-    if (fsdevMountDevice(kMountName, fileSystem) == -1) return std::unexpected("cannot mount save data");
+    if (fsdevMountDevice(kMountName, fileSystem) == -1) {
+        fsFsClose(&fileSystem);
+        return std::unexpected("cannot mount save data");
+    }
 
     const std::uint64_t chunkSize = save.journalSize > 0 ? save.journalSize / 2 : kFallbackChunkSize;
     return std::make_unique<SwitchSaveMount>(chunkSize);

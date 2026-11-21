@@ -369,3 +369,33 @@ TEST_CASE("st.es3 round trips encrypted and compressed saves") {
     CHECK(f.eval("return st.hex(st.crypto.pbkdf2('sha1', 'password', 'salt', 2, 20))") == "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957");
     CHECK(f.eval("return #st.hash.hmac_sha1('k', 'd')") == "20");
 }
+
+TEST_CASE("st.gvas and st.es3 answer damaged saves with errors, not crashes") {
+    Fixture f;
+    CHECK(f.eval(R"(
+        local gvas = require("st.gvas")
+        local es3 = require("st.es3")
+        local function fs(s) return string.pack("<i4", #s + 1) .. s .. "\0" end
+        local function prop(name, kind, header, body) return fs(name) .. fs(kind) .. string.pack("<i4i4", #body, 0) .. header .. body end
+        local seed = "GVAS" .. string.pack("<i4i4I2I2I2I4", 2, 522, 4, 27, 2, 0) .. fs("++UE4+Release-4.27") .. string.pack("<i4i4", 3, 0)
+            .. fs("/Script/Game.MySave")
+            .. prop("Gold", "IntProperty", "\0", string.pack("<i4", 250))
+            .. prop("Name", "StrProperty", "\0", fs("Rin"))
+            .. prop("Items", "ArrayProperty", fs("IntProperty") .. "\0", string.pack("<i4i4i4", 2, 10, 20))
+            .. fs("None") .. string.pack("<i4", 0)
+        local file = st.save:file("save.dat")
+        local state = 12345
+        local function rand(n) state = (state * 1103515245 + 12345) % 2147483648 return state % n end
+        local parsed = 0
+        for round = 1, 60 do
+            local bytes = { seed:byte(1, -1) }
+            for _ = 1, 1 + rand(6) do bytes[1 + rand(#bytes)] = rand(256) end
+            local data = string.char(table.unpack(bytes))
+            if round % 5 == 0 then data = data:sub(1, rand(#data)) end
+            file:setContent(data)
+            if pcall(gvas.parse, file) then parsed = parsed + 1 end
+            pcall(es3.open, data, "password")
+        end
+        return "survived"
+    )") == "survived");
+}

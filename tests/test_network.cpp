@@ -179,3 +179,87 @@ TEST_CASE("qr codes encode urls") {
     CHECK(code->size >= 21);
     CHECK(code->dark(0, 0));
 }
+
+TEST_CASE("only https links are fetched") {
+    CHECK(st::isHttpsUrl("https://a.example/repo.json"));
+    CHECK(st::isHttpsUrl("HTTPS://a.example/repo.json"));
+    CHECK_FALSE(st::isHttpsUrl("http://a.example/repo.json"));
+    CHECK_FALSE(st::isHttpsUrl("https://"));
+    CHECK_FALSE(st::isHttpsUrl("file:///etc/passwd"));
+    CHECK_FALSE(st::isHttpsUrl("ftp://a.example/x"));
+
+    FakeHttpClient client;
+    client.serve("http://a.example/repo.json", repoJson());
+    auto result = st::download(client, "http://a.example/repo.json", 1 << 20);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().find("https") != std::string::npos);
+    CHECK(client.requested.empty());
+}
+
+TEST_CASE("editors from an http repository resolve to http and are refused") {
+    test::TempDir dir;
+    FakeHttpClient client;
+    client.serve("http://a.example/game.zip", "zip");
+    auto index = st::parseRepoIndex(repoJson(std::string(64, '0')), "http://a.example/repo.json");
+    REQUIRE(index.has_value());
+    st::RepoManager manager(client, dir.path());
+    CHECK_FALSE(manager.downloadEditor(index->editors[0]).has_value());
+    CHECK(client.requested.empty());
+}
+
+TEST_CASE("editor downloads without a sha256 are refused") {
+    test::TempDir dir;
+    FakeHttpClient client;
+    client.serve("https://a.example/game.zip", "zip-bytes");
+    st::RepoManager manager(client, dir.path());
+    auto index = st::parseRepoIndex(repoJson(), "https://a.example/repo.json");
+    REQUIRE(index.has_value());
+    const auto result = manager.downloadEditor(index->editors[0]);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().find("sha256") != std::string::npos);
+}
+
+TEST_CASE("updater refuses a release without a usable checksum") {
+    test::TempDir dir;
+    FakeHttpClient client;
+    client.serve("https://x/SaveTinker.nro", "new nro");
+    client.serve("https://x/short.sha256", "abc");
+    const auto target = dir.path() / "SaveTinker.nro";
+    test::writeFile(target, "old nro");
+    st::AppUpdater updater(client, "owner/repo", "0.1.0", "SaveTinker.nro");
+
+    st::ReleaseInfo release{"0.2.0", "", "", "https://x/SaveTinker.nro", ""};
+    auto result = updater.install(release, target);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().find("sha256") != std::string::npos);
+
+    release.checksumUrl = "https://x/short.sha256";
+    CHECK_FALSE(updater.install(release, target).has_value());
+    CHECK(test::readFile(target) == "old nro");
+}
+
+TEST_CASE("default repositories are added on first start only") {
+    test::TempDir dir;
+    const auto path = dir.path() / "settings.json";
+    const std::vector<std::string> defaults{"https://official.example/repo.json"};
+
+    auto first = st::loadSettings(path, defaults);
+    REQUIRE(first.repos.size() == 1);
+    CHECK(first.repos[0].url == "https://official.example/repo.json");
+    CHECK(first.repos[0].enabled);
+
+    test::writeFile(path, R"({"auto_backup": false})");
+    CHECK(st::loadSettings(path, defaults).repos.size() == 1);
+
+    first.repos.clear();
+    REQUIRE(st::saveSettings(path, first));
+    CHECK(st::loadSettings(path, defaults).repos.empty());
+
+    first.repos = {{"https://mine.example/repo.json", true}};
+    REQUIRE(st::saveSettings(path, first));
+    const auto mine = st::loadSettings(path, defaults);
+    REQUIRE(mine.repos.size() == 1);
+    CHECK(mine.repos[0].url == "https://mine.example/repo.json");
+
+    CHECK(st::loadSettings(dir.path() / "none.json", {""}).repos.empty());
+}

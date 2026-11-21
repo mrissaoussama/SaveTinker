@@ -25,8 +25,12 @@ bool isSafePackagePath(std::string_view path) {
     if (path.empty() || path.front() == '/' || path.find('\\') != std::string_view::npos ||
         path.find(':') != std::string_view::npos)
         return false;
-    const fs::path normalized = fs::path(path).lexically_normal();
-    return !normalized.empty() && *normalized.begin() != ".." && normalized.generic_string() == path;
+    try {
+        const fs::path normalized = fs::path(path).lexically_normal();
+        return !normalized.empty() && *normalized.begin() != ".." && normalized.generic_string() == path;
+    } catch (const std::exception&) {
+        return false;  // a name the file system cannot hold (bad UTF-8 on Windows)
+    }
 }
 
 Bytes readFile(const fs::path& path) {

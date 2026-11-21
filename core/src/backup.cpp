@@ -94,8 +94,13 @@ std::optional<BackupRecord> BackupManager::readRecord(const fs::path& directory)
     record.createdAt = meta.value("created_at", "");
     record.reason = meta.value("reason", "");
     if (auto files = meta.find("files"); files != meta.end() && files->is_array()) {
-        for (const auto& file : *files)
-            record.files.push_back({file.value("path", ""), file.value("size", std::uint64_t{0}), file.value("sha256", "")});
+        for (const auto& file : *files) {
+            if (!file.is_object()) return std::nullopt;
+            BackupFile entry{file.value("path", ""), file.value("size", std::uint64_t{0}), file.value("sha256", "")};
+            // An edited backup.json must not reach outside the backup or the save.
+            if (!isSafeSavePath(entry.path)) return std::nullopt;
+            record.files.push_back(std::move(entry));
+        }
     }
     return record;
 }

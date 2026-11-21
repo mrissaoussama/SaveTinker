@@ -1,8 +1,11 @@
 #include <3ds.h>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <imgui.h>
 #include <malloc.h>
 
+#include "cacert_pem.h"
 #include "ctr_platform.hpp"
 #include "system.hpp"
 
@@ -27,6 +30,19 @@ public:
     }
 
     std::unique_ptr<st::Platform> createPlatform() override { return std::make_unique<st::CtrPlatform>(); }
+
+    // The 3DS curl build uses mbedTLS, which trusts no certificate by itself: hand it Mozilla's list.
+    std::string caBundle() override {
+        const std::filesystem::path path = "sdmc:/3ds/SaveTinker/cacert.pem";
+        std::error_code error;
+        if (std::filesystem::file_size(path, error) != cacert_pem_size || error) {
+            std::filesystem::create_directories(path.parent_path(), error);
+            std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+            stream.write(reinterpret_cast<const char*>(cacert_pem), static_cast<std::streamsize>(cacert_pem_size));
+            if (!stream) return {};
+        }
+        return path.string();
+    }
 
     bool loadFonts() override {
         ImGui::GetIO().Fonts->AddFontDefaultVector();

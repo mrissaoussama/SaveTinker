@@ -190,6 +190,14 @@ private:
         }
         if (ui::row("##add", tr("Add repository..."), "", ui::color::Accent).activated) addRepo(app);
         auto& repos = app.settings().repos;
+        if (const auto official = defaultRepoUrl();
+            !official.empty() && std::ranges::find(repos, official, &st::RepoEntry::url) == repos.end()) {
+            if (ui::row("##official", tr("Add the SaveTinker editors repository"), "", ui::color::Accent).activated) {
+                repos.push_back({official, true});
+                app.saveSettings();
+                app.refreshRepos(true);
+            }
+        }
         if (repos.empty()) {
             ui::dimText(tr("Repositories list editors you can install. Anyone can host one: it is a repo.json file on any web server."));
             return;
@@ -218,7 +226,7 @@ private:
     static void addRepo(App& app) {
         app.promptText({tr("Repository URL (repo.json)"), "https://", TextKind::Url, 512}, [](App& app, std::string url) {
             while (!url.empty() && url.back() == ' ') url.pop_back();
-            if (!url.starts_with("https://") && !url.starts_with("http://")) {
+            if (!st::isHttpsUrl(url)) {
                 app.toast(tr("The URL must start with https://"), true);
                 return;
             }

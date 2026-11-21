@@ -195,6 +195,7 @@ private:
     std::vector<std::string> stringTableAt(std::size_t offset) {
         if (reader_.u8(offset) != 0xC2) throw FormatError("bad BYML string table");
         const std::uint32_t count = reader_.u24(offset + 1);
+        reader_.need(offset + 4, std::size_t{count} * 4);
         std::vector<std::string> table;
         table.reserve(count);
         for (std::uint32_t i = 0; i < count; ++i) table.push_back(reader_.cString(offset + reader_.u32(offset + 4 + i * 4)));
@@ -210,6 +211,9 @@ private:
         if (depth > 64) throw FormatError("BYML nested too deeply");
         BymlValue result;
         const std::uint32_t count = reader_.u24(offset + 1);
+        // Every entry takes room in the file; a count that does not fit is damage, not a big document.
+        const std::size_t entryBytes = type == 0xC0 ? 5 : type == 0xC1 ? 8 : type == 0x20 ? 9 : 13;
+        if (type == 0xC0 || type == 0xC1 || type == 0x20 || type == 0x21) reader_.need(offset + 4, std::size_t{count} * entryBytes);
         switch (type) {
         case 0xC0: {
             auto array = std::make_shared<BymlArray>();
@@ -246,6 +250,9 @@ private:
     }
 
     BymlValue value(std::uint8_t type, std::size_t offset, int depth) {
+        // Containers may point at the same child many times; without a cap a small file could expand into
+        // billions of values. A real document has at most one value per few bytes of file.
+        if (++values_ > budget_) throw FormatError("BYML has more values than its size allows");
         BymlValue result;
         const std::uint32_t raw = reader_.u32(offset);
         switch (type) {
@@ -272,6 +279,8 @@ private:
     Reader reader_;
     std::vector<std::string> keys_;
     std::vector<std::string> strings_;
+    std::size_t values_ = 0;
+    std::size_t budget_ = reader_.size() / 2 + 1024;
 };
 
 void appendUtf8(std::string& out, std::uint32_t codePoint) {
@@ -381,6 +390,7 @@ std::expected<std::vector<MsbtMessage>, std::string> readMsbt(ByteView data) {
         if (!texts) return std::unexpected("MSBT has no text section");
 
         const std::uint32_t count = reader.u32(texts);
+        reader.need(texts + 4, std::size_t{count} * 4);
         std::vector<MsbtMessage> messages(count);
         for (std::uint32_t i = 0; i < count; ++i) {
             const std::size_t begin = texts + reader.u32(texts + 4 + i * 4);
@@ -390,6 +400,7 @@ std::expected<std::vector<MsbtMessage>, std::string> readMsbt(ByteView data) {
         }
         if (labels) {
             const std::uint32_t slots = reader.u32(labels);
+            reader.need(labels + 4, std::size_t{slots} * 8);
             for (std::uint32_t slot = 0; slot < slots; ++slot) {
                 const std::uint32_t inSlot = reader.u32(labels + 4 + slot * 8);
                 std::size_t position = labels + reader.u32(labels + 8 + slot * 8);

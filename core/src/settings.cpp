@@ -6,8 +6,10 @@
 
 namespace st {
 
-Settings loadSettings(const std::filesystem::path& path) {
+Settings loadSettings(const std::filesystem::path& path, const std::vector<std::string>& defaultRepos) {
     Settings settings;
+    for (const auto& url : defaultRepos)
+        if (!url.empty()) settings.repos.push_back({url, true});
     std::ifstream stream(path);
     if (!stream) return settings;
     const auto root = nlohmann::json::parse(stream, nullptr, false);
@@ -30,6 +32,7 @@ Settings loadSettings(const std::filesystem::path& path) {
         }
     }
     if (auto repos = root.find("repos"); repos != root.end() && repos->is_array()) {
+        settings.repos.clear();
         for (const auto& repo : *repos) {
             if (!repo.is_object() || !repo.contains("url")) continue;
             settings.repos.push_back({repo.value("url", ""), repo.value("enabled", true)});

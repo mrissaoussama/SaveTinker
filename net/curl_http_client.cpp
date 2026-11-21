@@ -33,7 +33,8 @@ int reportProgress(void* userData, curl_off_t total, curl_off_t received, curl_o
 
 }
 
-CurlHttpClient::CurlHttpClient(std::string userAgent) : userAgent_(std::move(userAgent)) {
+CurlHttpClient::CurlHttpClient(std::string userAgent, std::string caBundle)
+    : userAgent_(std::move(userAgent)), caBundle_(std::move(caBundle)) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
 }
 
@@ -43,7 +44,7 @@ CurlHttpClient::~CurlHttpClient() {
 
 std::expected<HttpResponse, std::string> CurlHttpClient::get(const std::string& url, std::uint64_t maxBytes,
                                                               const ProgressCallback& progress) {
-    if (!url.starts_with("https://") && !url.starts_with("http://")) return std::unexpected("unsupported URL: " + url);
+    if (!isHttpsUrl(url)) return std::unexpected("only https:// links are allowed: " + url);
     CURL* handle = curl_easy_init();
     if (!handle) return std::unexpected("cannot start a download");
 
@@ -53,6 +54,17 @@ std::expected<HttpResponse, std::string> CurlHttpClient::get(const std::string& 
     curl_easy_setopt(handle, CURLOPT_USERAGENT, userAgent_.c_str());
     curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(handle, CURLOPT_MAXREDIRS, 5L);
+    // A redirect must not drop to plain http either.
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(handle, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(handle, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+    curl_easy_setopt(handle, CURLOPT_PROTOCOLS, static_cast<long>(CURLPROTO_HTTPS));
+    curl_easy_setopt(handle, CURLOPT_REDIR_PROTOCOLS, static_cast<long>(CURLPROTO_HTTPS));
+#endif
+    curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 2L);
+    if (!caBundle_.empty()) curl_easy_setopt(handle, CURLOPT_CAINFO, caBundle_.c_str());
     curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(handle, CURLOPT_LOW_SPEED_LIMIT, 64L);
     curl_easy_setopt(handle, CURLOPT_LOW_SPEED_TIME, 30L);

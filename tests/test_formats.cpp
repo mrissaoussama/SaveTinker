@@ -1,9 +1,16 @@
 #include <doctest.h>
 
+#include <random>
+
 #include "savetinker/checksum.hpp"
+#include "savetinker/compression.hpp"
 #include "savetinker/document.hpp"
+#include "savetinker/editor_store.hpp"
 #include "savetinker/formats.hpp"
+#include "savetinker/lzstring.hpp"
 #include "savetinker/manifest.hpp"
+#include "savetinker/repository.hpp"
+#include "savetinker/smdh.hpp"
 #include "savetinker/script_host.hpp"
 #include "test_support.hpp"
 
@@ -190,4 +197,82 @@ TEST_CASE("formats are available to scripts") {
           "Link12true");
     const std::string msbtHex = st::toHex(makeMsbt(true));
     CHECK(host.evaluate("return st.format.msbt(st.unhex('" + msbtHex + "')).Hello").value() == "Hi there");
+}
+
+namespace {
+
+// Feeds a parser broken copies of a valid input: every truncation, then random byte changes. Save files and
+// downloads come from outside, so a parser must answer with an error, never crash, hang or throw.
+template <typename Parse>
+void fuzz(const st::Bytes& seed, Parse parse, int rounds = 400) {
+    std::mt19937 random(12345);
+    for (std::size_t length = 0; length < seed.size(); ++length) {
+        const st::Bytes cut(seed.begin(), seed.begin() + static_cast<std::ptrdiff_t>(length));
+        CHECK_NOTHROW(parse(st::ByteView(cut)));
+    }
+    for (int round = 0; round < rounds && !seed.empty(); ++round) {
+        st::Bytes copy = seed;
+        const int changes = 1 + static_cast<int>(random() % 8);
+        for (int i = 0; i < changes; ++i) {
+            const auto at = random() % copy.size();
+            switch (random() % 3) {
+            case 0: copy[at] = static_cast<std::uint8_t>(random()); break;
+            case 1: copy[at] ^= static_cast<std::uint8_t>(1u << (random() % 8)); break;
+            default: copy[at] = (random() % 2) ? 0xFF : 0x00; break;
+            }
+        }
+        CHECK_NOTHROW(parse(st::ByteView(copy)));
+    }
+}
+
+st::Bytes randomBytes(std::size_t size, unsigned seed) {
+    std::mt19937 random(seed);
+    st::Bytes data(size);
+    for (auto& byte : data) byte = static_cast<std::uint8_t>(random());
+    return data;
+}
+
+std::string_view textOf(st::ByteView data) {
+    return {reinterpret_cast<const char*>(data.data()), data.size()};
+}
+
+}
+
+TEST_CASE("Nintendo format readers survive damaged input") {
+    fuzz(makeSarc(), [](st::ByteView d) { (void)st::readSarc(d); });
+    fuzz(makeByml(false), [](st::ByteView d) { (void)st::readByml(d); });
+    fuzz(makeByml(true), [](st::ByteView d) { (void)st::readByml(d); });
+    fuzz(makeMsbt(false), [](st::ByteView d) { (void)st::readMsbt(d); });
+    fuzz(makeMsbt(true), [](st::ByteView d) { (void)st::readMsbt(d); });
+    st::Bytes smdh(st::kSmdhSize, 0);
+    smdh[0] = 'S'; smdh[1] = 'M'; smdh[2] = 'D'; smdh[3] = 'H';
+    fuzz(smdh, [](st::ByteView d) { (void)st::parseSmdh(d, 1); }, 100);
+    fuzz(randomBytes(0x23C0, 7), [](st::ByteView d) { (void)st::parseDsBanner(d, 1); }, 100);
+}
+
+TEST_CASE("decompressors survive damaged input") {
+    const auto plain = test::bytesOf(repeat("SaveTinker save data 0123456789 ", 40));
+    for (const auto format : {st::DeflateFormat::Zlib, st::DeflateFormat::Raw, st::DeflateFormat::Gzip}) {
+        auto packed = st::deflateCompress(plain, format);
+        REQUIRE(packed.has_value());
+        fuzz(*packed, [&](st::ByteView d) { (void)st::deflateDecompress(d, format, 1 << 20); }, 200);
+    }
+    auto zstd = st::zstdCompress(plain);
+    REQUIRE(zstd.has_value());
+    fuzz(*zstd, [](st::ByteView d) { (void)st::zstdDecompress(d, {}, 1 << 20); }, 200);
+    const auto lz = test::bytesOf(st::lzCompressToBase64(R"({"gold":100,"name":"Rin","items":[1,2,3]})"));
+    fuzz(lz, [](st::ByteView d) { (void)st::lzDecompressFromBase64(textOf(d)); }, 200);
+}
+
+TEST_CASE("packages, manifests and repositories survive damaged input") {
+    const std::string manifest = R"({"id":"a.game","name":"Game","version":"1.0.0","api_version":1,
+        "games":[{"platform":"switch","title_id":"0100ABCD00000000"}]})";
+    const auto zip = st::writeZip({{"manifest.json", test::bytesOf(manifest)}, {"main.lua", test::bytesOf("function build() end")}});
+    REQUIRE(st::openPackage(zip).has_value());
+    fuzz(zip, [](st::ByteView d) { (void)st::openPackage(d); }, 300);
+    fuzz(test::bytesOf(manifest), [](st::ByteView d) { (void)st::parseManifest(textOf(d)); });
+    const std::string repo = R"({"name":"Repo","editors":[{"id":"a.game","name":"Game","version":"1.0","download":"game.zip",
+        "sha256":"a72af4f318bc9d46d58de852617ef3c92e81b19cabd37ca6947bf33342a8c5ac","size":10,
+        "games":[{"platform":"switch","title_id":"0100ABCD00000000"}]}]})";
+    fuzz(test::bytesOf(repo), [](st::ByteView d) { (void)st::parseRepoIndex(textOf(d), "https://a.example/repo.json"); });
 }

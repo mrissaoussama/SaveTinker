@@ -1,4 +1,8 @@
-set(SAVETINKER_UPDATE_REPO "" CACHE STRING "GitHub owner/repo that publishes SaveTinker releases")
+set(SAVETINKER_UPDATE_REPO "mrissaoussama/SaveTinker" CACHE STRING
+    "GitHub owner/repo that publishes SaveTinker releases (empty turns the updater off)")
+set(SAVETINKER_DEFAULT_REPO "https://raw.githubusercontent.com/mrissaoussama/savetinker-editors/main/repo/repo.json" CACHE STRING
+    "Editor repository added on first start (empty adds none)")
+set(SAVETINKER_AUTHOR "mrissaoussama" CACHE STRING "Author shown in the console's homebrew menu")
 option(SAVETINKER_AUTOPILOT "Replay <data>/autopilot.txt and save screenshots (for testing)" OFF)
 
 file(GLOB LANG_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/lang/*.json)
@@ -38,8 +42,9 @@ set_source_files_properties(
 if(NINTENDO_3DS)
     ctr_add_shader_library(imgui_shader shaders/imgui.v.pica)
     dkp_add_embedded_binary_library(imgui_shader_binary imgui_shader)
+    dkp_add_embedded_binary_library(cacert_binary ${PROJECT_SOURCE_DIR}/third_party/cacert/cacert.pem)
     add_executable(SaveTinker ${APP_SOURCES} main_3ds.cpp system_3ds.cpp imgui_impl_citro3d.cpp)
-    target_link_libraries(SaveTinker PRIVATE imgui_shader_binary citro3d ctru)
+    target_link_libraries(SaveTinker PRIVATE imgui_shader_binary cacert_binary citro3d ctru)
 else()
     find_package(PkgConfig REQUIRED)
     if(NINTENDO_SWITCH2)
@@ -84,18 +89,21 @@ endif()
 if(SAVETINKER_UPDATE_REPO)
     target_compile_definitions(SaveTinker PRIVATE SAVETINKER_UPDATE_REPO="${SAVETINKER_UPDATE_REPO}")
 endif()
+if(SAVETINKER_DEFAULT_REPO)
+    target_compile_definitions(SaveTinker PRIVATE SAVETINKER_DEFAULT_REPO="${SAVETINKER_DEFAULT_REPO}")
+endif()
 
 if(NINTENDO_3DS)
     ctr_generate_smdh(SaveTinker.smdh
         NAME "SaveTinker"
         DESCRIPTION "Save editor"
-        AUTHOR "SaveTinker"
+        AUTHOR "${SAVETINKER_AUTHOR}"
     )
     ctr_create_3dsx(SaveTinker SMDH SaveTinker.smdh)
 elseif(NINTENDO_SWITCH)
     nx_generate_nacp(SaveTinker.nacp
         NAME "SaveTinker"
-        AUTHOR "SaveTinker"
+        AUTHOR "${SAVETINKER_AUTHOR}"
         VERSION "${PROJECT_VERSION}"
     )
     nx_create_nro(SaveTinker NACP SaveTinker.nacp)

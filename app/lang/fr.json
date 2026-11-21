@@ -24,6 +24,7 @@
   "Add field": "Ajouter le champ",
   "Add folder...": "Ajouter un dossier...",
   "Add repository...": "Ajouter un dépôt...",
+  "Add the SaveTinker editors repository": "Ajouter le dépôt des éditeurs SaveTinker",
   "Added ": "Ajouté : ",
   "Added saves": "Sauvegardes ajoutées",
   "All marked fields are removed.": "Tous les champs marqués seront supprimés.",
@@ -211,7 +212,10 @@
   "Page name": "Nom de la page",
   "past the end of the file": "au-delà de la fin du fichier",
   "Path": "Chemin",
+  "Pick a file...": "Choisir un fichier...",
   "Pick a folder with save files": "Choisissez un dossier de fichiers de sauvegarde",
+  "Pick a folder...": "Choisir un dossier...",
+  "Pick a save file": "Choisir un fichier de sauvegarde",
   "Pick a save file or folder": "Choisissez un fichier ou dossier de sauvegarde",
   "Pick the folder that holds the save files": "Choisissez le dossier qui contient les fichiers de sauvegarde",
   "Pick the save file, or the folder that holds the save files.": "Choisissez le fichier de sauvegarde, ou le dossier qui contient les fichiers.",
@@ -302,6 +306,7 @@
   "The generated editor has a problem": "L'éditeur généré a un problème",
   "The latest backup does not contain {}": "La dernière copie ne contient pas {}",
   "The package id does not match the repository listing.": "L'identifiant du paquet ne correspond pas à celui du dépôt.",
+  "The repository changed since it was loaded. It was refreshed, try again.": "Le dépôt a changé depuis son chargement. Il a été actualisé, réessayez.",
   "The repository does not list a checksum for this download.": "Le dépôt n'indique pas d'empreinte pour ce téléchargement.",
   "The save matches what was loaded. Writing it again is harmless.": "La sauvegarde est identique à celle chargée. La réécrire est sans risque.",
   "The save opens with the editors for this game.": "La sauvegarde s'ouvre avec les éditeurs de ce jeu.",
@@ -365,9 +370,5 @@
   "{} repositories could not be reached": "{} dépôts injoignables",
   "{} saves": "{} sauvegardes",
   "{} v{} uses the same identifier and will be replaced.": "{} v{} utilise le même identifiant et sera remplacé.",
-  "{} was made for version {} and this game is version {}. It may misread the save. A backup is made before anything is written.": "{} a été fait pour la version {} et ce jeu est en version {}. Il peut mal lire la sauvegarde. Une copie est faite avant toute écriture.",
-  "Pick a file...": "Choisir un fichier...",
-  "Pick a folder...": "Choisir un dossier...",
-  "Pick a save file": "Choisir un fichier de sauvegarde",
-  "The repository changed since it was loaded. It was refreshed, try again.": "Le dépôt a changé depuis son chargement. Il a été actualisé, réessayez."
+  "{} was made for version {} and this game is version {}. It may misread the save. A backup is made before anything is written.": "{} a été fait pour la version {} et ce jeu est en version {}. Il peut mal lire la sauvegarde. Une copie est faite avant toute écriture."
 }

@@ -86,38 +86,79 @@ public:
     }
 
     void write(const std::string& path, ByteView data) override {
-        const std::string fsPath = folder_ + "/" + path;
-        const FS_Path target = fsMakePath(PATH_ASCII, fsPath.c_str());
+        const std::string fsPath = archivePath(path);
         std::uint64_t size = 0;
         bool exists = false;
         for (const auto& entry : listFiles())
             if (entry.path == path) exists = true, size = entry.size;
-        if (exists && size != data.size()) {
-            if (const Result rc = FSUSER_DeleteFile(archive_, target); R_FAILED(rc))
-                throw std::runtime_error(std::format("cannot replace {} (0x{:08X})", path, static_cast<std::uint32_t>(rc)));
-            exists = false;
-        }
         if (!exists) {
-            if (const Result rc = FSUSER_CreateFile(archive_, target, 0, data.size()); R_FAILED(rc))
-                throw std::runtime_error(std::format("cannot create {} (0x{:08X})", path, static_cast<std::uint32_t>(rc)));
+            createAndFill(fsPath, path, data);
+            return;
         }
-        Handle file = 0;
-        if (const Result rc = FSUSER_OpenFile(&file, archive_, target, FS_OPEN_WRITE, 0); R_FAILED(rc))
-            throw std::runtime_error(std::format("cannot open {} (0x{:08X})", path, static_cast<std::uint32_t>(rc)));
-        u32 written = 0;
-        const Result rc = data.empty() ? 0 : FSFILE_Write(file, &written, 0, data.data(), static_cast<u32>(data.size()), FS_WRITE_FLUSH);
-        FSFILE_Close(file);
-        if (R_FAILED(rc) || written != data.size())
-            throw std::runtime_error(std::format("cannot write {} (0x{:08X})", path, static_cast<std::uint32_t>(rc)));
+        if (size == data.size()) {
+            fill(fsPath, path, data);
+            return;
+        }
+        // A new size means a new file. Write it beside the old one first, so the old file is only deleted once
+        // the new content is safely on the card; nothing here has a journal to fall back on.
+        const std::string temporary = fsPath + ".savetinker-tmp";
+        FSUSER_DeleteFile(archive_, fsMakePath(PATH_ASCII, temporary.c_str()));
+        const bool staged = tryCreateAndFill(temporary, data);
+        if (const Result rc = FSUSER_DeleteFile(archive_, fsMakePath(PATH_ASCII, fsPath.c_str())); R_FAILED(rc)) {
+            if (staged) FSUSER_DeleteFile(archive_, fsMakePath(PATH_ASCII, temporary.c_str()));
+            throw std::runtime_error(std::format("cannot replace {} (0x{:08X})", path, static_cast<std::uint32_t>(rc)));
+        }
+        if (staged && R_SUCCEEDED(FSUSER_RenameFile(archive_, fsMakePath(PATH_ASCII, temporary.c_str()), archive_,
+                                                    fsMakePath(PATH_ASCII, fsPath.c_str()))))
+            return;
+        // No room for a second copy, or the archive cannot rename: write in place. The backup taken before the
+        // first write holds the old file if this fails.
+        createAndFill(fsPath, path, data);
+        if (staged) FSUSER_DeleteFile(archive_, fsMakePath(PATH_ASCII, temporary.c_str()));
     }
 
     void remove(const std::string& path) override {
-        const std::string fsPath = folder_ + "/" + path;
+        const std::string fsPath = archivePath(path);
         if (const Result rc = FSUSER_DeleteFile(archive_, fsMakePath(PATH_ASCII, fsPath.c_str())); R_FAILED(rc))
             throw std::runtime_error(std::format("cannot delete {} (0x{:08X})", path, static_cast<std::uint32_t>(rc)));
     }
 
 private:
+    std::string archivePath(const std::string& path) const {
+        if (!isSafeSavePath(path)) throw std::invalid_argument("path escapes save root: " + path);
+        return folder_ + "/" + path;
+    }
+
+    Result writeAll(const std::string& fsPath, ByteView data, u32& written) {
+        Handle file = 0;
+        if (const Result rc = FSUSER_OpenFile(&file, archive_, fsMakePath(PATH_ASCII, fsPath.c_str()), FS_OPEN_WRITE, 0); R_FAILED(rc))
+            return rc;
+        const Result rc = data.empty() ? 0 : FSFILE_Write(file, &written, 0, data.data(), static_cast<u32>(data.size()), FS_WRITE_FLUSH);
+        FSFILE_Close(file);
+        return rc;
+    }
+
+    void fill(const std::string& fsPath, const std::string& path, ByteView data) {
+        u32 written = 0;
+        const Result rc = writeAll(fsPath, data, written);
+        if (R_FAILED(rc) || written != data.size())
+            throw std::runtime_error(std::format("cannot write {} (0x{:08X})", path, static_cast<std::uint32_t>(rc)));
+    }
+
+    void createAndFill(const std::string& fsPath, const std::string& path, ByteView data) {
+        if (const Result rc = FSUSER_CreateFile(archive_, fsMakePath(PATH_ASCII, fsPath.c_str()), 0, data.size()); R_FAILED(rc))
+            throw std::runtime_error(std::format("cannot create {} (0x{:08X})", path, static_cast<std::uint32_t>(rc)));
+        fill(fsPath, path, data);
+    }
+
+    bool tryCreateAndFill(const std::string& fsPath, ByteView data) {
+        if (R_FAILED(FSUSER_CreateFile(archive_, fsMakePath(PATH_ASCII, fsPath.c_str()), 0, data.size()))) return false;
+        u32 written = 0;
+        if (R_SUCCEEDED(writeAll(fsPath, data, written)) && written == data.size()) return true;
+        FSUSER_DeleteFile(archive_, fsMakePath(PATH_ASCII, fsPath.c_str()));
+        return false;
+    }
+
     FS_Archive archive_;
     std::string device_;
     std::string folder_;

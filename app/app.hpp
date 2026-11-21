@@ -202,6 +202,8 @@ std::unique_ptr<Screen> makeHexScreen(App& app, const st::SaveInfo& save);
 std::unique_ptr<Screen> makeBackupsScreen(const st::SaveInfo& save);
 std::unique_ptr<Screen> makeEditorDetailScreen(const std::string& editorId);
 std::unique_ptr<Screen> makeRepoScreen(const std::string& repoUrl);
+// The repository this build adds on first start (SAVETINKER_DEFAULT_REPO); empty when none.
+std::string defaultRepoUrl();
 std::unique_ptr<Screen> makeRepoEditorScreen(const std::string& repoUrl, const std::string& editorId);
 std::unique_ptr<Screen> makeInspectScreen(std::string title, st::EditorPackage package,
                                           std::optional<st::EditorPackage> previous,

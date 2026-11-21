@@ -65,6 +65,9 @@ public:
     virtual bool singleFile() const { return false; }
 };
 
+// True for a relative path that stays inside a save: no "..", no drive, no leading slash or backslash.
+bool isSafeSavePath(std::string_view path);
+
 class DirectorySaveMount : public SaveMount {
 public:
     using CommitHook = std::function<void()>;
@@ -86,6 +89,7 @@ private:
     CommitHook commitHook_;
     std::uint64_t chunkSize_;
     bool atomicWrites_;
+    std::uint64_t uncommitted_ = 0;
 };
 
 class Platform {

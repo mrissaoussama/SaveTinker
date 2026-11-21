@@ -38,8 +38,17 @@ void writeBinaryFile(const fs::path& path, ByteView data) {
 
 }
 
+bool isHttpsUrl(std::string_view url) {
+    constexpr std::string_view scheme = "https://";
+    if (url.size() <= scheme.size()) return false;
+    for (std::size_t i = 0; i < scheme.size(); ++i)
+        if (std::tolower(static_cast<unsigned char>(url[i])) != scheme[i]) return false;
+    return true;
+}
+
 std::expected<Bytes, std::string> download(HttpClient& client, const std::string& url, std::uint64_t maxBytes,
                                            const ProgressCallback& progress) {
+    if (!isHttpsUrl(url)) return std::unexpected("only https:// links are allowed: " + url);
     auto response = client.get(url, maxBytes, progress);
     if (!response) return std::unexpected(response.error());
     if (response->status < 200 || response->status >= 300)
@@ -128,7 +137,9 @@ std::expected<Bytes, std::string> RepoManager::downloadEditor(const RepoEditorEn
     if (!body) return body;
     if (editor.size && body->size() != editor.size)
         return std::unexpected(std::format("size mismatch: expected {} bytes, got {}", editor.size, body->size()));
-    if (!editor.sha256.empty() && toHex(sha256(*body)) != editor.sha256)
+    if (editor.sha256.empty())
+        return std::unexpected("the repository lists no sha256 for this editor, so the download cannot be checked");
+    if (toHex(sha256(*body)) != editor.sha256)
         return std::unexpected("checksum mismatch, the download may be corrupt or tampered with");
     return body;
 }
@@ -172,16 +183,16 @@ std::expected<std::optional<ReleaseInfo>, std::string> AppUpdater::check() {
 
 std::expected<void, std::string> AppUpdater::install(const ReleaseInfo& release, const fs::path& target,
                                                      const ProgressCallback& progress) {
-    std::string expectedHash;
-    if (!release.checksumUrl.empty()) {
-        auto checksum = download(client_, release.checksumUrl, 4096);
-        if (!checksum) return std::unexpected("cannot fetch checksum: " + checksum.error());
-        expectedHash = std::string(asText(*checksum).substr(0, 64));
-        std::ranges::transform(expectedHash, expectedHash.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    }
+    if (release.checksumUrl.empty())
+        return std::unexpected("release " + release.version + " has no " + assetName_ + ".sha256, update not installed");
+    auto checksum = download(client_, release.checksumUrl, 4096);
+    if (!checksum) return std::unexpected("cannot fetch checksum: " + checksum.error());
+    std::string expectedHash(asText(*checksum).substr(0, 64));
+    std::ranges::transform(expectedHash, expectedHash.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (expectedHash.size() != 64) return std::unexpected("the release checksum file is malformed, update not installed");
     auto body = download(client_, release.assetUrl, kMaxAppSize, progress);
     if (!body) return std::unexpected(body.error());
-    if (!expectedHash.empty() && toHex(sha256(*body)) != expectedHash)
+    if (toHex(sha256(*body)) != expectedHash)
         return std::unexpected("checksum mismatch, update not installed");
 
     const fs::path staged = target.string() + ".new";
@@ -193,8 +204,19 @@ std::expected<void, std::string> AppUpdater::install(const ReleaseInfo& release,
     }
     fs::rename(staged, target, error);
     if (error) {
-        fs::remove(staged, error);
-        return std::unexpected("cannot replace the app: " + error.message());
+        // Windows will not overwrite a running program but lets it be renamed: move it aside first.
+        const fs::path old = target.string() + ".old";
+        std::error_code ignored;
+        fs::remove(old, ignored);
+        error.clear();
+        fs::rename(target, old, error);
+        if (!error) fs::rename(staged, target, error);
+        if (error) {
+            fs::rename(old, target, ignored);
+            fs::remove(staged, ignored);
+            return std::unexpected("cannot replace the app: " + error.message());
+        }
+        fs::remove(old, ignored);  // fails while the old program still runs; the next update clears it
     }
     return {};
 }

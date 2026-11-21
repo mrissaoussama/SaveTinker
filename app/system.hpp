@@ -29,6 +29,8 @@ public:
     virtual std::optional<std::optional<std::string>> nativeTextInput(const TextRequest&) { return std::nullopt; }
     virtual std::string language() const { return "en"; }
     virtual std::filesystem::path appPath() const = 0;
+    // A PEM file of trusted certificates for https, on consoles whose TLS library ships none. Empty: built in.
+    virtual std::string caBundle() { return {}; }
     virtual bool hasTouchKeyboard() const { return false; }
     virtual bool usesKeyboard() const { return true; }
     virtual bool acceptsDroppedFiles() const { return false; }

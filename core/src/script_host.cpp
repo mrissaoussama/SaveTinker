@@ -58,8 +58,12 @@ ModuleLoader packageModuleLoader(fs::path editorDir, std::vector<fs::path> depen
 bool isSafeRelativePath(std::string_view path) {
     if (path.empty() || path.front() == '/' || path.find('\\') != std::string_view::npos || path.find(':') != std::string_view::npos)
         return false;
-    const fs::path normalized = fs::path(path).lexically_normal();
-    return !normalized.empty() && *normalized.begin() != "..";
+    try {
+        const fs::path normalized = fs::path(path).lexically_normal();
+        return !normalized.empty() && *normalized.begin() != "..";
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 DataLoader directoryDataLoader(fs::path editorDir) {
