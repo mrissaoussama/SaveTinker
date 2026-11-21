@@ -24,7 +24,9 @@ namespace app {
 
 namespace {
 
-#if defined(__SWITCH__)
+#if defined(SAVETINKER_SWITCH2)
+constexpr const char* kAppAsset = "SaveTinker-switch2.nro";
+#elif defined(__SWITCH__)
 constexpr const char* kAppAsset = "SaveTinker.nro";
 #elif defined(__3DS__)
 constexpr const char* kAppAsset = "SaveTinker.3dsx";

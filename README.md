@@ -40,9 +40,9 @@ CMake options:
 | `SAVETINKER_UPDATE_REPO` | `mrissaoussama/SaveTinker`, where the app looks for updates; empty turns the updater off |
 | `SAVETINKER_AUTHOR` | `mrissaoussama`, shown in the homebrew menu |
 
-GitHub Actions (`.github/workflows/build.yml`) builds Linux and Windows with tests, Switch and 3DS on every push.
+GitHub Actions (`.github/workflows/build.yml`) builds Linux and Windows with tests, Switch, Switch 2 and 3DS on every push.
 Pushing a tag `v<version>` matching `project(... VERSION)` in `CMakeLists.txt` publishes a release with
-`SaveTinker.nro`, `SaveTinker.3dsx`, `SaveTinker.exe`, a Windows zip and a `.sha256` for each, which the in-app
+`SaveTinker.nro`, `SaveTinker-switch2.nro`, `SaveTinker.3dsx`, `SaveTinker.exe`, a Windows zip and a `.sha256` for each, which the in-app
 updater checks. A tag with a suffix (`v0.1.0-beta`) is a prerelease, which the updater skips.
 
 The desktop build runs against a folder laid out like a console: `SaveTinker --demo` creates one from `examples/`,

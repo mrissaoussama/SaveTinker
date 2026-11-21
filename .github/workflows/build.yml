@@ -120,13 +120,34 @@ jobs:
           name: 3ds
           path: build/3ds/app/SaveTinker.3dsx
 
-  # The Switch 2 build needs ounce-devkit, which has no published container yet; build it locally with
-  # scripts/build.sh switch2 and attach it to the release by hand.
+  switch2:
+    name: Switch 2
+    runs-on: ubuntu-latest
+    # The base image of ounce-devkit's Dockerfile; its install.sh then adds the Switch 2 devkit on top.
+    container: devkitpro/devkita64:20260219
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends ninja-build cmake curl ca-certificates glslang-tools
+          dkp-pacman -Syu --noconfirm --needed switch-dev switch-sdl2 switch-curl
+          curl -fsSL https://raw.githubusercontent.com/ouncebrew/ounce-devkit/main/install.sh -o /tmp/ounce-install.sh
+          sh /tmp/ounce-install.sh
+      - name: Build
+        run: >
+          bash scripts/build.sh switch2
+          "-DSAVETINKER_UPDATE_REPO=$UPDATE_REPO" "-DSAVETINKER_DEFAULT_REPO=$DEFAULT_REPO"
+      - name: Rename
+        run: cp build/switch2/app/SaveTinker.nro SaveTinker-switch2.nro
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switch2
+          path: SaveTinker-switch2.nro
 
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, switch, 3ds]
+    needs: [linux, windows, switch, switch2, 3ds]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -149,7 +170,7 @@ jobs:
         working-directory: artifacts
         # The in-app updater refuses a release without <asset>.sha256 next to the asset.
         run: |
-          for file in SaveTinker.nro SaveTinker.3dsx SaveTinker.exe SaveTinker-windows.zip; do
+          for file in SaveTinker.nro SaveTinker-switch2.nro SaveTinker.3dsx SaveTinker.exe SaveTinker-windows.zip; do
             sha256sum "$file" > "$file.sha256"
           done
           ls -la
@@ -159,6 +180,7 @@ jobs:
         run: |
           prerelease=""
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
-          notes=$(awk -v v="## ${GITHUB_REF_NAME#v}" '$0 ~ "^## " { if (found) exit; if (index($0, v) == 1) { found = 1; next } } found' CHANGELOG.md)
+          version="${GITHUB_REF_NAME#v}"
+          notes=$(awk -v v="## ${version%%-*}" '$0 ~ "^## " { if (found) exit; if (index($0, v) == 1) { found = 1; next } } found' CHANGELOG.md)
           gh release create "$GITHUB_REF_NAME" artifacts/* --title "SaveTinker $GITHUB_REF_NAME" \
             --notes "${notes:-See CHANGELOG.md}" $prerelease
