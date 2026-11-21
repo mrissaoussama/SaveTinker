@@ -1,5 +1,7 @@
 # SaveTinker
 
+[![Build](https://github.com/mrissaoussama/SaveTinker/actions/workflows/build.yml/badge.svg)](https://github.com/mrissaoussama/SaveTinker/actions/workflows/build.yml)
+
 A save editor that runs on the Switch, the 3DS and PC. It knows no game by itself: each game is handled by a
 small Lua editor, installed from a repository the way you would add a source to a homebrew store.
 
@@ -28,7 +30,20 @@ from [savetinker-editor-template](https://github.com/mrissaoussama/savetinker-ed
 | `scripts/build.sh pc` | [MSYS2](https://www.msys2.org) UCRT64: gcc, ninja, SDL2, curl | desktop app, `savetinker-cli`, tests |
 | `scripts/build.sh switch` | [devkitPro](https://devkitpro.org/wiki/Getting_Started): `switch-dev`, `switch-sdl2`, `switch-curl`, `switch-mesa` | `build/switch/app/SaveTinker.nro` |
 | `scripts/build.sh switch2` | [ounce-devkit](https://github.com/ouncebrew/ounce-devkit) installed into devkitPro | `build/switch2/app/SaveTinker.nro` |
-| `scripts/build.sh 3ds` | devkitPro: `3ds-dev` | `build/3ds/app/SaveTinker.3dsx` |
+| `scripts/build.sh 3ds` | devkitPro: `3ds-dev`, `3ds-curl` | `build/3ds/app/SaveTinker.3dsx` |
+
+CMake options:
+
+| Option | Default |
+|---|---|
+| `SAVETINKER_DEFAULT_REPO` | the [savetinker-editors](https://github.com/mrissaoussama/savetinker-editors) `repo.json`, added on first start; empty adds none |
+| `SAVETINKER_UPDATE_REPO` | `mrissaoussama/SaveTinker`, where the app looks for updates; empty turns the updater off |
+| `SAVETINKER_AUTHOR` | `mrissaoussama`, shown in the homebrew menu |
+
+GitHub Actions (`.github/workflows/build.yml`) builds Linux and Windows with tests, Switch and 3DS on every push.
+Pushing a tag `v<version>` matching `project(... VERSION)` in `CMakeLists.txt` publishes a release with
+`SaveTinker.nro`, `SaveTinker.3dsx`, `SaveTinker.exe`, a Windows zip and a `.sha256` for each, which the in-app
+updater checks. A tag with a suffix (`v0.1.0-beta`) is a prerelease, which the updater skips.
 
 The desktop build runs against a folder laid out like a console: `SaveTinker --demo` creates one from `examples/`,
 `SaveTinker --console <folder>` uses an existing one. `--no-native-dialogs` keeps the built-in file browser.
@@ -236,5 +251,10 @@ A repository is a `repo.json` anywhere on the web; `savetinker-cli pack` writes 
 }
 ```
 
-Relative `download` links resolve against the `repo.json` URL. Libraries are listed like editors, with
+Relative `download` links resolve against the `repo.json` URL. Repositories and downloads must use https, and
+an editor without a `sha256` cannot be installed. Libraries are listed like editors, with
 `"kind": "library"` and no `games`.
+
+## Credits
+
+Bundled libraries and their licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Changes: [CHANGELOG.md](CHANGELOG.md).
