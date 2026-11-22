@@ -258,3 +258,11 @@ an editor without a `sha256` cannot be installed. Libraries are listed like edit
 ## Credits
 
 Bundled libraries and their licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+Copyright (C) 2026 mrissaoussama. SaveTinker is free software under the
+[GNU General Public License, version 3 or later](LICENSE).
+
+Editors and libraries that SaveTinker downloads and runs are not part of the app and are not covered by its
+license; each is under whatever terms its author gives it.
