@@ -172,6 +172,19 @@ TEST_CASE("option lists accept arrays, tables and maps") {
     CHECK(f.node("C").options[1].value == UiValue(std::int64_t{10}));
 }
 
+TEST_CASE("a sparse map whose length looks like a list stays a map") {
+    Fixture f(R"(
+        function build(ui, save)
+            local bits = { "b1", nil, "b3", [23] = "b23" }
+            ui:multiselect{ label = "M", bind = save:file("save.dat"):field(0, "u32"), bits = bits }
+        end
+    )");
+    REQUIRE(f.node("M").options.size() == 3u);
+    CHECK(f.node("M").options[0].value == UiValue(std::int64_t{1}));
+    CHECK(f.node("M").options[1].value == UiValue(std::int64_t{3}));
+    CHECK(f.node("M").options[2].label == "b23");
+}
+
 TEST_CASE("labels load from data files with a language fallback") {
     Fixture f(R"(
         function build(ui, save)

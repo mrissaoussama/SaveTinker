@@ -106,7 +106,21 @@ void dragScroll() {
 }
 
 void wrapNavigation() {
-    ImGui::NavMoveRequestTryWrapping(ImGui::GetCurrentWindow(), ImGuiNavMoveFlags_LoopY);
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    // Up/down with no row left that way: scroll toward any text still hidden past the first or last row
+    // (the stick does this on its own), and only wrap around once the window is at its edge.
+    const bool vertical = g.NavMoveDir == ImGuiDir_Up || g.NavMoveDir == ImGuiDir_Down;
+    if (g.NavMoveScoringItems && vertical && g.NavWindow == window && g.NavMoveResultLocal.ID == 0 &&
+        g.NavMoveResultOther.ID == 0) {
+        const float step = ImGui::GetFontSize() * 4;
+        const bool down = g.NavMoveDir == ImGuiDir_Down;
+        if (down ? window->Scroll.y < window->ScrollMax.y - 0.5f : window->Scroll.y > 0.5f) {
+            ImGui::SetScrollY(window, std::clamp(window->Scroll.y + (down ? step : -step), 0.0f, window->ScrollMax.y));
+            return;
+        }
+    }
+    ImGui::NavMoveRequestTryWrapping(window, ImGuiNavMoveFlags_LoopY);
 }
 
 void beginFrame() {

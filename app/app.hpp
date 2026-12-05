@@ -65,6 +65,7 @@ public:
     System& system() { return system_; }
     st::Platform& platform() { return *platform_; }
     st::Settings& settings() { return settings_; }
+    const st::Settings& settings() const { return settings_; }
     void saveSettings();
     st::EditorStore& editors() { return editors_; }
     st::BackupManager& backups() { return backups_; }
@@ -153,6 +154,7 @@ private:
     bool consoleGlyphs_;
     bool running_ = true;
     bool popupWasOpen_ = false;
+    bool popupOpenAtEnd_ = false;
     float scale_ = 1.0f;
     float appliedScale_ = 0.0f;
     ImVec2 footerLeft_{};

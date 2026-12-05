@@ -1,5 +1,6 @@
 #include "savetinker/compression.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <miniz.h>
 #include <zstd.h>
@@ -99,6 +100,35 @@ std::expected<Bytes, std::string> deflateDecompress(ByteView data, DeflateFormat
                                           readU32(data, data.size() - 4) != static_cast<std::uint32_t>(out.size())))
         return std::unexpected("gzip checksum does not match");
     return out;
+}
+
+std::expected<Bytes, std::string> deflateDecompressWithDictionary(ByteView data, ByteView dictionary,
+                                                                  std::uint64_t maxSize) {
+    if (dictionary.size() > 32768) return std::unexpected("a deflate dictionary is at most 32 KB");
+    // tinfl copies matches from anywhere between the buffer start and the write position, so the
+    // dictionary goes first in a buffer that never wraps and is cut off afterwards.
+    Bytes buffer(dictionary.begin(), dictionary.end());
+    std::size_t written = buffer.size();
+    std::size_t consumed = 0;
+    tinfl_decompressor state;
+    tinfl_init(&state);
+    for (;;) {
+        if (buffer.size() - written < 65536) {
+            if (written - dictionary.size() >= maxSize) return std::unexpected("decompressed data is too large");
+            buffer.resize(std::max<std::size_t>(buffer.size() * 2, written + 65536));
+        }
+        std::size_t inSize = data.size() - consumed;
+        std::size_t outSize = buffer.size() - written;
+        const auto status = tinfl_decompress(&state, data.data() + consumed, &inSize, buffer.data(), buffer.data() + written,
+                                             &outSize, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        consumed += inSize;
+        written += outSize;
+        if (written - dictionary.size() > maxSize) return std::unexpected("decompressed data is too large");
+        if (status == TINFL_STATUS_DONE) break;
+        if (status != TINFL_STATUS_HAS_MORE_OUTPUT) return std::unexpected("invalid compressed data");
+    }
+    return Bytes(buffer.begin() + static_cast<std::ptrdiff_t>(dictionary.size()),
+                 buffer.begin() + static_cast<std::ptrdiff_t>(written));
 }
 
 std::expected<Bytes, std::string> zstdCompress(ByteView data, int level) {

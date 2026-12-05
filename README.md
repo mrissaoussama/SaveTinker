@@ -189,6 +189,7 @@ Offsets start at 0. Endian is `"little"`/`"le"` or `"big"`/`"be"`. Binary data i
 | `st.transaction(label, fn)` | One undo step, rolled back on error |
 | `st.hash.crc32/crc16/adler32/murmur3/md5/sha1/sha256(data)`, `st.hash.hmac_sha256(key, data)` | Hashes |
 | `st.zlib`, `st.deflate`, `st.gzip`, `st.zstd`: `.compress(data[, level])`, `.decompress(data)` | Compression |
+| `st.deflate.decompress(data, {dictionary = d})` | Raw deflate made with a preset dictionary (zlib `inflateSetDictionary`) |
 | `st.crypto.aes_encrypt/aes_decrypt(mode, key, data[, iv])` | `ecb`, `cbc`, `ctr`; no padding |
 | `st.crypto.aes_cmac(key, data)`, `st.crypto.xor(data, key)`, `st.hash.hmac_sha1(key, data)` | |
 | `st.crypto.pbkdf2(hash, password, salt, iterations, length)` | `sha1` or `sha256` |

@@ -14,6 +14,61 @@ namespace {
 enum class Tab { Games, Editors, Repos, Settings };
 constexpr const char* kTabNames[] = {tr_noop("Games"), tr_noop("Editors"), tr_noop("Repositories"), tr_noop("Settings")};
 
+struct GameSort {
+    const char* id;
+    const char* label;
+};
+constexpr GameSort kGameSorts[] = {
+    {"name", tr_noop("Name")},
+    {"recent", tr_noop("Recently played")},
+    {"editors", tr_noop("Editors first")},
+    {"saves", tr_noop("Most saves")},
+    {"title_id", tr_noop("Title ID")},
+};
+
+std::size_t gameSortIndex(const std::string& id) {
+    for (std::size_t i = 0; i < std::size(kGameSorts); ++i)
+        if (id == kGameSorts[i].id) return i;
+    return 0;
+}
+
+struct GameListRow {
+    const TitleEntry* title;
+    std::size_t installed;
+    std::size_t inRepos;
+};
+
+void sortGames(std::vector<GameListRow>& rows, const std::string& mode) {
+    auto byName = [](const GameListRow& a, const GameListRow& b) {
+        if (a.title->info.name != b.title->info.name) return a.title->info.name < b.title->info.name;
+        return a.title->info.titleId < b.title->info.titleId;
+    };
+    if (mode == "recent") {
+        // Games the console gives no order for (loose PC, GBA and DS saves) follow, by name.
+        std::ranges::stable_sort(rows, [&](const GameListRow& a, const GameListRow& b) {
+            const int ra = a.title->info.recentRank, rb = b.title->info.recentRank;
+            if ((ra < 0) != (rb < 0)) return ra >= 0;
+            if (ra != rb) return ra < rb;
+            return byName(a, b);
+        });
+    } else if (mode == "editors") {
+        std::ranges::stable_sort(rows, [&](const GameListRow& a, const GameListRow& b) {
+            const int ka = a.installed ? 0 : a.inRepos ? 1 : 2, kb = b.installed ? 0 : b.inRepos ? 1 : 2;
+            if (ka != kb) return ka < kb;
+            return byName(a, b);
+        });
+    } else if (mode == "saves") {
+        std::ranges::stable_sort(rows, [&](const GameListRow& a, const GameListRow& b) {
+            if (a.title->saves.size() != b.title->saves.size()) return a.title->saves.size() > b.title->saves.size();
+            return byName(a, b);
+        });
+    } else if (mode == "title_id") {
+        std::ranges::stable_sort(rows, [](const GameListRow& a, const GameListRow& b) { return a.title->info.titleId < b.title->info.titleId; });
+    } else {
+        std::ranges::stable_sort(rows, byName);
+    }
+}
+
 bool gameRow(App& app, const TitleEntry& title, std::size_t installedEditors, std::size_t repoEditors) {
     const float height = ImGui::GetFontSize() * 3.4f;
     const ImVec2 start = ImGui::GetCursorScreenPos();
@@ -60,9 +115,12 @@ class MainScreen : public Screen {
 public:
     std::string title() const override { return tr(kTabNames[static_cast<int>(tab_)]); }
 
-    std::vector<Hint> hints(const App&) const override {
+    std::vector<Hint> hints(const App& app) const override {
         std::vector<Hint> hints = {{"A", tr("Open")}, {"L", tr("Tab")}, {"R", tr("Tab")}};
-        if (tab_ == Tab::Games) hints.push_back({"X", tr("Reload")});
+        if (tab_ == Tab::Games) {
+            hints.push_back({"X", tr("Reload")});
+            hints.push_back({"Y", trf("Sort: {}", trc(kGameSorts[gameSortIndex(app.settings().gameSort)].label))});
+        }
         if (tab_ == Tab::Editors || tab_ == Tab::Repos) hints.push_back({"X", tr("Refresh")});
         if (tab_ == Tab::Repos) hints.push_back({"Y", tr("Add")});
         hints.push_back({"+", tr("Exit")});
@@ -127,29 +185,42 @@ private:
             app.reloadTitles();
             app.toast(tr("Game list reloaded"));
         }
+        if (!app.modalOpen() && ui::pressed(ui::Button::Y)) {
+            auto& sort = app.settings().gameSort;
+            sort = kGameSorts[(gameSortIndex(sort) + 1) % std::size(kGameSorts)].id;
+            app.saveSettings();
+            app.toast(trf("Sorted by {}", trc(kGameSorts[gameSortIndex(sort)].label)));
+        }
         const auto& titles = app.titles();
         if (titles.empty()) {
-            ui::emptyState(tr("No saves found"), tr("Play a game once so it creates save data, then come back."));
+            ui::emptyState(tr("No saves found"));
             return;
         }
         const auto running = app.platform().runningTitleId();
         if (running) {
             const auto* game = running->empty() ? nullptr : app.findTitle(*running);
-            ui::wrappedText(trf("{} is running. Close it from the HOME menu before editing its save.",
+            ui::wrappedText(trf("{} is running. Close it first.",
                                         game ? game->info.name : std::string(tr("A game"))),
                             ui::color::Warning);
         }
+        const auto installedEditors = app.editors().list();
+        std::vector<GameListRow> rows;
+        rows.reserve(titles.size());
         for (const auto& title : titles) {
             const auto& platform = title.info.platform;
             const auto& titleId = title.info.titleId;
-            const auto installed = std::ranges::count_if(app.editors().forGame(platform, titleId), [&](const st::InstalledEditorInfo& editor) {
-                return !editor.manifest.findGame(platform, titleId)->generic();
+            const auto installed = std::ranges::count_if(installedEditors, [&](const st::InstalledEditorInfo& editor) {
+                const auto* game = editor.manifest.findGame(platform, titleId);
+                return game && !game->generic();
             });
             const auto inRepos = std::ranges::count_if(app.catalog().findEditors(platform, titleId), [&](const st::EditorMatch& match) {
                 return !match.editor->findGame(platform, titleId)->generic();
             });
-            if (gameRow(app, title, static_cast<std::size_t>(installed), static_cast<std::size_t>(inRepos))) app.push(makeGameScreen(title.info.titleId));
+            rows.push_back({&title, static_cast<std::size_t>(installed), static_cast<std::size_t>(inRepos)});
         }
+        sortGames(rows, app.settings().gameSort);
+        for (const auto& row : rows)
+            if (gameRow(app, *row.title, row.installed, row.inRepos)) app.push(makeGameScreen(row.title->info.titleId));
     }
 
     void drawEditors(App& app) {
@@ -158,7 +229,7 @@ private:
         const auto editors = app.editors().list(&broken);
         const auto updates = app.catalog().findUpdates(app.editors().installedVersions());
         if (editors.empty() && broken.empty()) {
-            ui::emptyState(tr("No editors installed"), trf("Add a repository in the Repositories tab, or copy editor folders to {}",
+            ui::emptyState(tr("No editors installed"), trf("Editor folder: {}",
                                                            app.editors().root().generic_string()));
             return;
         }
@@ -199,7 +270,6 @@ private:
             }
         }
         if (repos.empty()) {
-            ui::dimText(tr("Repositories list editors you can install. Anyone can host one: it is a repo.json file on any web server."));
             return;
         }
         for (const auto& repo : repos) {
@@ -273,7 +343,7 @@ private:
             }});
         }
         choices.push_back({tr("Type a path..."), [](App& app) { typeLocation(app); }});
-        app.choose(tr("Add a save"), tr("Pick the save file, or the folder that holds the save files."), std::move(choices));
+        app.choose(tr("Add a save"), "", std::move(choices));
     }
 
     static void typeLocation(App& app) {
@@ -307,7 +377,7 @@ private:
                     choices.emplace_back(st::platformDisplayName(platform), [path, platform](App& app) {
                         updateLocation(app, path, [&](st::SaveLocation& l) { l.platform = platform; });
                     });
-                app.choose(tr("Platform"), tr("Editors are matched by platform and game id."), std::move(choices));
+                app.choose(tr("Platform"), "", std::move(choices));
             }},
             {tr("Game"), [path, titleId](App& app) {
                 std::vector<std::pair<std::string, std::function<void(App&)>>> choices;
@@ -333,7 +403,7 @@ private:
                 choices.emplace_back(tr("None"), [path](App& app) {
                     updateLocation(app, path, [](st::SaveLocation& l) { l.titleId.clear(); });
                 });
-                app.choose(tr("Game"), tr("The save opens with the editors for this game."), std::move(choices));
+                app.choose(tr("Game"), "", std::move(choices));
             }},
             {tr("Remove"), [path](App& app) {
                 std::erase_if(app.settings().saveLocations, [&](const st::SaveLocation& l) { return l.path == path; });
@@ -356,6 +426,16 @@ private:
                 changed = true;
             }
             ui::toggleSwitch(ImVec2(start.x + width - ImGui::GetFontSize() * 0.6f, start.y), ui::rowHeight(), settings.autoBackup);
+        }
+        {
+            const ImVec2 start = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x;
+            if (ui::row("##hidesystem", tr("Hide system saves")).activated) {
+                settings.hideSystemSaves = !settings.hideSystemSaves;
+                changed = true;
+                app.reloadTitles();
+            }
+            ui::toggleSwitch(ImVec2(start.x + width - ImGui::GetFontSize() * 0.6f, start.y), ui::rowHeight(), settings.hideSystemSaves);
         }
         {
             const auto result = ui::row("##keep", tr("Backups kept per save"), ui::stepper(std::to_string(settings.backupsToKeep)));
@@ -408,7 +488,7 @@ private:
                     break;
                 }
             }
-            const std::string label = app.system().acceptsDroppedFiles() ? tr("Add a save file or folder (or drop it here)...") : tr("Add a save file or folder...");
+            const std::string label = app.system().acceptsDroppedFiles() ? tr("Add save (or drop here)...") : tr("Add save...");
             if (ui::row("##addlocation", label, "", ui::color::Accent).activated) addLocation(app);
         }
 

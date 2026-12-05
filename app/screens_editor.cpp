@@ -74,9 +74,9 @@ public:
             return false;
         }
         if (document_ && document_->isDirty()) {
-            app.choose(tr("Unsaved changes"), tr("Your edits have not been written to the save."),
-                       {{tr("Write and close"), [this](App& app) { if (write(app)) app.pop(); }},
-                        {tr("Close without writing"), [](App& app) { app.pop(); }}});
+            reviewing_ = true;
+            closing_ = true;
+            reviewFields_ = session_ ? session_->fieldChanges() : std::vector<st::FieldChange>{};
             return false;
         }
         return true;
@@ -95,11 +95,11 @@ public:
         if (!session_) return;
         if (!saveVersionWarning_.empty()) ui::wrappedText(saveVersionWarning_, ui::color::Warning);
         if (editor_.manifest.fullMemory && app.system().limitedMemory()) {
-            const auto relaunch = ui::row("##fullmemory", tr("This editor needs full memory. Relaunch from the game..."), "", ui::color::Warning);
+            const auto relaunch = ui::row("##fullmemory", tr("Needs full memory. Relaunch..."), "", ui::color::Warning);
             if (relaunch.activated) offerFullMemory(app);
         }
         if (detectWarning_) {
-            ui::wrappedText(detectReason_.empty() ? tr("This save does not look like what the editor expects. Changes may damage it.")
+            ui::wrappedText(detectReason_.empty() ? tr("Save not recognised by this editor.")
                                                   : detectReason_,
                             ui::color::Warning);
         }
@@ -168,10 +168,11 @@ public:
             ImGui::SetScrollY(0);
             previewed_ = false;
         }
+        bool focusFirstRow = false;
         if (pageChanged_) {
             ImGui::SetScrollY(0);
             pageChanged_ = false;
-            ui::focusNextRow();
+            focusFirstRow = true;
         } else if (focusContent_) {
             const auto remembered = lastFieldFocus_.find(session_->currentPage().id);
             if (remembered != lastFieldFocus_.end()) ui::restoreFocus(remembered->second);
@@ -184,13 +185,21 @@ public:
             search_.clear();
             pageChanged_ = true;
         }
+        // After the search row, so a new search lands on the first result rather than on "Clear".
+        if (focusFirstRow) ui::focusNextRow();
         drawNodes(app, page.nodes, sidebar && crumbs.size() <= 1 && page.id.empty());
         if (page.nodes.empty()) ui::dimText(tr("Nothing here."));
         ui::wrapNavigation();
         ImGui::EndChild();
 
         drawStatusLine(app);
-        if (reviewing_ && !drawReviewChanges(app, *document_, [this, &app] { write(app); }, reviewFields_)) reviewing_ = false;
+        if (reviewing_) {
+            const bool closing = closing_;
+            auto onConfirm = [this, &app, closing] { write(app, closing); };
+            std::function<void()> onDiscard;
+            if (closing) onDiscard = [&app] { app.pop(); };
+            if (!drawReviewChanges(app, *document_, onConfirm, reviewFields_, onDiscard)) reviewing_ = closing_ = false;
+        }
         drawLog(app);
 
         if (pending_) {
@@ -218,9 +227,8 @@ private:
         context.editor = editor_.manifest;
         context.language = app.language();
         if (const auto missing = app.editors().missingDependencies(editor_.manifest); !missing.empty()) {
-            error_ = tr("This editor needs libraries that are not installed:");
+            error_ = tr("Missing libraries:");
             for (const auto& dependency : missing) error_ += "\n  " + dependency.id + (dependency.version == "*" ? "" : "  " + dependency.version);
-            error_ += tr("\nInstall the editor again from its repository to get them.");
             return;
         }
         try {
@@ -255,7 +263,7 @@ private:
             if (*version && !game->supportsSaveVersion(**version)) {
                 std::string supported;
                 for (const auto& pattern : game->saveVersions) supported += (supported.empty() ? "" : ", ") + pattern;
-                saveVersionWarning_ = trf("This save is format {} and the editor was made for {}. It may misread it.", **version, supported);
+                saveVersionWarning_ = trf("Save format {}; editor supports {}.", **version, supported);
             }
         }
         session_ = std::make_unique<st::EditorSession>(*host_);
@@ -271,7 +279,7 @@ private:
     void offerFullMemory(App& app) {
         const auto titleId = target_.save.titleId;
         app.confirm(tr("Relaunch with full memory"),
-                    tr("Hold R, pick Start and keep R held until the homebrew menu opens in place of the game. Start SaveTinker from there."),
+                    tr("Hold R while the game starts."),
                     tr("Start"), [titleId](App& app) {
                         if (auto failed = app.system().relaunchWithFullMemory(titleId)) return app.showMessage(tr("Cannot relaunch"), *failed);
                         app.quit();
@@ -426,7 +434,7 @@ private:
             const auto result = ui::row("##t", label, text.empty() ? "(empty)" : text,
                                         session_->changed(node) ? ui::color::Modified : ui::color::TextDim);
             trackFocus(node, result);
-            if (result.activated && !node.editable()) app.toast(tr("This value is shown for information and cannot be changed"));
+            if (result.activated && !node.editable()) app.toast(tr("Read only"));
             if (result.activated && node.editable())
                 app.promptText({node.label, text, TextKind::Text, node.maxLength},
                                [this, node](App& app, std::string value) { edit(app, node, value); });
@@ -476,7 +484,7 @@ private:
         case WidgetKind::Label: {
             const auto result = ui::row("##l", label, node.display);
             trackFocus(node, result);
-            if (result.activated) app.toast(tr("This value is shown for information and cannot be changed"));
+            if (result.activated) app.toast(tr("Read only"));
             break;
         }
         case WidgetKind::Note: ui::dimText(node.label); break;
@@ -618,9 +626,12 @@ private:
     void drawFlagsPopup(App& app) {
         ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 22, 0));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x * 0.8f, ImGui::GetIO().DisplaySize.y * 0.8f));
         if (!ImGui::BeginPopup("##flags")) return;
         const auto& node = *choiceNode_;
         ui::sectionTitle(node.label);
+        // Rows are selectables, which close their popup by default; toggling a flag keeps the list open.
+        ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
         for (std::size_t i = 0; i < node.options.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
             const ImVec2 start = ImGui::GetCursorScreenPos();
@@ -634,10 +645,12 @@ private:
             ui::toggleSwitch(ImVec2(start.x + width - ImGui::GetFontSize() * 0.6f, start.y), ui::rowHeight(), on);
             ImGui::PopID();
         }
+        ImGui::PopItemFlag();
         ImGui::EndPopup();
     }
 
     void drawActionsPopup(App& app) {
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x * 0.8f, ImGui::GetIO().DisplaySize.y * 0.8f));
         if (!ImGui::BeginPopup("##actions")) return;
         const auto node = *actionNode_;
         ui::sectionTitle(node.label);
@@ -674,8 +687,11 @@ private:
         if (!focusedHelp_.empty()) {
             auto* draw = ImGui::GetForegroundDrawList();
             const ImVec2 at = app.footerTextPosition();
-            if (ImGui::CalcTextSize(focusedHelp_.c_str()).x <= app.footerTextRoom()) {
-                draw->AddText(at, ui::color::TextDim, focusedHelp_.c_str());
+            const float room = app.footerTextRoom() - ImGui::GetFontSize() * 0.5f;
+            if (room >= ImGui::GetFontSize() * 8.0f) {
+                // Long help pans in place beside the hints instead of jumping above the footer.
+                ui::drawScrollingText(draw, focusedHelp_, at, room, at.y - ImGui::GetFontSize() * 0.3f, at.y + ImGui::GetFontSize() * 1.3f,
+                                      ui::color::TextDim, true);
             } else {
                 // No room beside the hints (small screens): show it on its own line just above the footer.
                 const float line = ImGui::GetFontSize() * 1.4f;
@@ -715,27 +731,25 @@ private:
         if (!ImGui::BeginPopup("##log")) return;
         ui::sectionTitle(tr("Editor log"));
         ui::dimText(trf("Also written to {}", st::pathToUtf8(app.logPath())));
-        if (host_->log().empty()) ui::dimText(tr("The editor has not printed anything."));
+        if (host_->log().empty()) ui::dimText(tr("No output."));
         for (const auto& entry : host_->log())
             ui::wrappedText(entry.message, entry.level == st::LogEntry::Level::Warning ? ui::color::Warning : ui::color::Text);
         ImGui::EndPopup();
     }
 
-    bool write(App& app) {
+    void write(App& app, bool closeAfter) {
         if (auto prepared = host_->beforeSave(); !prepared) {
             app.showMessage(tr("The editor could not prepare the save"), prepared.error());
-            return false;
+            return;
         }
-        auto written = writeSave(app, target_, *document_, trf("before edit with {}", editor_.manifest.name));
-        if (!written) {
-            app.showMessage(tr("Save not written"), written.error());
-            return false;
-        }
-        document_->markSaved();
-        app.reloadTitles();
-        report(app, session_->rebuild());
-        app.toast(tr("Save written"));
-        return true;
+        writeSaveAsync(app, target_, *document_, trf("before edit with {}", editor_.manifest.name), [this, closeAfter](App& app) {
+            document_->markSaved();
+            if (closeAfter) {
+                app.pop();
+                return;
+            }
+            report(app, session_->rebuild());
+        });
     }
 
     SaveTarget target_;
@@ -750,6 +764,7 @@ private:
     std::size_t loggedEntries_ = 0;
     bool errorLogged_ = false;
     bool reviewing_ = false;
+    bool closing_ = false;
     std::vector<st::FieldChange> reviewFields_;
     bool showLog_ = false;
     bool pageChanged_ = false;

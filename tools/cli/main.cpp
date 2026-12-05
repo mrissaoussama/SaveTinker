@@ -34,7 +34,7 @@ Usage:
       --platform <id>       switch or 3ds
       --game-version <v>    game version passed to the editor
       --lang <code>         label language
-      --set <Page/Label=v>  change a field through the editor UI, repeatable
+      --set <Page/Label=v>  change a field through the editor UI, repeatable (a button is pressed)
       --lua <code>          run Lua against the save, repeatable
       --game-data <folder>  extracted game files for st.game_data
       --out <folder>        write the edited save files (runs before_save)
@@ -206,6 +206,10 @@ void applySet(st::EditorSession& session, const std::string& assignment) {
     const auto* found = findNode(session.currentPage().nodes, parts.back(), false);
     if (!found) throw std::runtime_error("field not found: " + parts.back());
     const st::UiNode node = *found;
+    if (node.kind == st::WidgetKind::Button) {
+        check(session.press(node));
+        return;
+    }
     if (!node.editable()) throw std::runtime_error(node.label + " cannot be edited");
 
     if (node.kind == st::WidgetKind::Flags) {

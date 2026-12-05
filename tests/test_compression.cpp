@@ -26,6 +26,18 @@ TEST_CASE("deflate formats round trip and reject damage") {
     CHECK_FALSE(st::deflateDecompress(test::bytesOf("not compressed"), DeflateFormat::Zlib, 1 << 20).has_value());
 }
 
+TEST_CASE("raw deflate reads matches from a preset dictionary") {
+    const auto dictionary = test::bytesOf("the quick brown fox jumps over the lazy dog");
+    // zlib.compressobj(9, DEFLATED, -15, zdict=dictionary) of the expected text.
+    const st::Bytes packed{0xC3, 0x21, 0xAC, 0x03, 0xE6, 0xA1, 0x99, 0x01, 0x00};
+    auto plain = st::deflateDecompressWithDictionary(packed, dictionary, 1 << 20);
+    REQUIRE(plain.has_value());
+    CHECK(*plain == test::bytesOf("jumps over the lazy dog, the quick brown fox"));
+    CHECK_FALSE(st::deflateDecompressWithDictionary(packed, dictionary, 10).has_value());
+    const auto data = test::bytesOf(std::string(300000, 'a') + "tail");
+    CHECK(*st::deflateDecompressWithDictionary(*st::deflateCompress(data, DeflateFormat::Raw), dictionary, 1 << 20) == data);
+}
+
 TEST_CASE("zlib output reads as a standard stream") {
     const auto packed = *st::deflateCompress(test::bytesOf("hello"), DeflateFormat::Zlib);
     CHECK(packed[0] == 0x78);

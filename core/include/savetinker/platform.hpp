@@ -34,6 +34,8 @@ struct TitleInfo {
     std::uint32_t version = 0;
     Bytes icon;
     std::vector<std::string> addOns;
+    // Position in the console's own list, most recently played first; -1 when the console gives no order.
+    int recentRank = -1;
 };
 
 struct SaveInfo {

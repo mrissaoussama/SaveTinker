@@ -1,11 +1,13 @@
 #include "switch_platform.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <format>
 #include <stdexcept>
 #include <switch.h>
 
+#include "savetinker/compression.hpp"
 #include "savetinker/manifest.hpp"
 
 namespace st {
@@ -13,6 +15,33 @@ namespace st {
 namespace {
 
 constexpr const char* kMountName = "stsave";
+
+// [21.0.0+] NACP byte 0x3215 (TitlesDataFormat) = 1 stores the title table as raw deflate: a u16 size, then
+// the compressed NacpLanguageEntry[32], in the 0x3000 bytes that held 16 plain entries. libnx reads only the
+// plain layout, so the first 16 entries are unpacked in place before picking the language. libounce (Switch 2)
+// knows both layouts.
+constexpr std::size_t kTitlesDataFormatOffset = 0x3215;
+
+bool unpackTitles([[maybe_unused]] NacpStruct& nacp) {
+#ifdef SAVETINKER_SWITCH2
+    return true;
+#else
+    auto* raw = reinterpret_cast<std::uint8_t*>(&nacp);
+    if (raw[kTitlesDataFormatOffset] != 1) return true;
+    auto* area = reinterpret_cast<std::uint8_t*>(nacp.lang);
+    const std::size_t areaSize = sizeof(nacp.lang);
+    const std::size_t length = area[0] | (area[1] << 8);
+    if (length == 0 || length > areaSize - 2) return false;
+    const ByteView packed(area + 2, length);
+    auto titles = deflateDecompress(packed, DeflateFormat::Raw, 0x300 * 32);
+    if (!titles) titles = deflateDecompress(packed, DeflateFormat::Zlib, 0x300 * 32);
+    if (!titles || titles->empty()) return false;
+    std::memset(area, 0, areaSize);
+    std::memcpy(area, titles->data(), std::min(titles->size(), areaSize));
+    raw[kTitlesDataFormatOffset] = 0;
+    return true;
+#endif
+}
 constexpr std::uint64_t kFallbackChunkSize = 512 * 1024;
 
 std::string formatResult(Result rc) {
@@ -142,11 +171,12 @@ std::vector<TitleInfo> SwitchPlatform::titles() {
             TitleInfo title;
             title.platform = gamePlatform();
             title.titleId = formatTitleId(records[i].application_id);
+            title.recentRank = offset + i;
             u64 controlSize = 0;
             if (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, records[i].application_id,
                                                         control.get(), sizeof(NsApplicationControlData), &controlSize))) {
                 NacpLanguageEntry* language = nullptr;
-                if (R_SUCCEEDED(nacpGetLanguageEntry(&control->nacp, &language)) && language) {
+                if (unpackTitles(control->nacp) && R_SUCCEEDED(nacpGetLanguageEntry(&control->nacp, &language)) && language) {
                     title.name.assign(language->name, strnlen(language->name, sizeof(language->name)));
                     title.publisher.assign(language->author, strnlen(language->author, sizeof(language->author)));
                 }

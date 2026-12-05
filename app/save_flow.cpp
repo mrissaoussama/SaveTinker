@@ -28,7 +28,7 @@ std::expected<void, std::string> writeSave(App& app, SaveTarget& target, const s
     std::error_code spaceError;
     const auto space = std::filesystem::space(app.platform().dataRoot(), spaceError);
     if (!spaceError && space.available < needed + (1u << 20))
-        return std::unexpected(trf("Not enough free space on the SD card: {} needed, {} free. Nothing was written.",
+        return std::unexpected(trf("Not enough space: {} needed, {} free.",
                                    ui::formatSize(needed), ui::formatSize(space.available)));
     if (app.settings().autoBackup && !target.backedUp) {
         auto record = app.backups().create(**mount, target.save, target.titleName, reason);
@@ -44,13 +44,30 @@ std::expected<void, std::string> writeSave(App& app, SaveTarget& target, const s
     return {};
 }
 
+void writeSaveAsync(App& app, SaveTarget& target, const st::Document& document, std::string reason, std::function<void(App&)> onDone) {
+    app.runTask(tr("Writing save"), [&app, &target, &document, reason = std::move(reason),
+                                     onDone = std::move(onDone)](Progress&) -> std::function<void(App&)> {
+        auto written = writeSave(app, target, document, reason);
+        if (!written) {
+            return [error = written.error()](App& app) { app.showMessage(tr("Save not written"), error); };
+        }
+        return [onDone](App& app) {
+            app.reloadTitles();
+            app.toast(tr("Save written"));
+            if (onDone) onDone(app);
+        };
+    });
+}
+
 bool drawReviewChanges(App& app, const st::Document& document, const std::function<void()>& onConfirm,
-                       const std::vector<st::FieldChange>& fields) {
+                       const std::vector<st::FieldChange>& fields, const std::function<void()>& onDiscard) {
     bool open = true;
+    const bool closing = static_cast<bool>(onDiscard);
+    const char* popupId = closing ? trc("Unsaved changes") : trc("Review changes");
     ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 30, ImGui::GetFontSize() * 20));
-    if (!ImGui::IsPopupOpen(trc("Review changes"))) ImGui::OpenPopup(trc("Review changes"));
-    if (ImGui::BeginPopupModal(trc("Review changes"), nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (!ImGui::IsPopupOpen(popupId)) ImGui::OpenPopup(popupId);
+    if (ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
         const auto ranges = document.changesSinceLoad();
         std::map<std::string, std::pair<std::size_t, std::size_t>> perFile;
         for (const auto& range : ranges) {
@@ -58,8 +75,9 @@ bool drawReviewChanges(App& app, const st::Document& document, const std::functi
             perFile[range.file].second += range.length;
         }
         ImGui::BeginChild("##changes", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.4f));
+        if (closing) ui::wrappedText(tr("Your edits have not been written to the save."), ui::color::Warning);
         if (ranges.empty()) {
-            ui::dimText(tr("The save matches what was loaded. Writing it again is harmless."));
+            ui::dimText(tr("No changes."));
         }
         if (!fields.empty()) {
             ui::sectionTitle(tr("Values"));
@@ -81,17 +99,22 @@ bool drawReviewChanges(App& app, const st::Document& document, const std::functi
             ui::sectionTitle(tr("Edits"));
             for (const auto& label : labels) ImGui::BulletText("%s", label.c_str());
         }
-        if (app.settings().autoBackup) ui::dimText(tr("\nA backup is made before the first write."));
-        else ui::wrappedText(tr("\nAutomatic backups are off in Settings."), ui::color::Warning);
+        if (!app.settings().autoBackup) ui::wrappedText(tr("\nAutomatic backups are off."), ui::color::Warning);
         ImGui::EndChild();
 
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        if (ui::primaryButton(trc("Write save"))) {
+        if (ui::primaryButton(closing ? trc("Write and close") : trc("Write save"))) {
             ImGui::CloseCurrentPopup();
             open = false;
             onConfirm();
         }
         ImGui::SameLine();
+        if (closing && ImGui::Button(trc("Close without writing"))) {
+            ImGui::CloseCurrentPopup();
+            open = false;
+            onDiscard();
+        }
+        if (closing) ImGui::SameLine();
         if (ImGui::Button(trc("Cancel")) || ui::pressed(ui::Button::B)) {
             ImGui::CloseCurrentPopup();
             open = false;

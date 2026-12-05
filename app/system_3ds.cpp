@@ -51,7 +51,10 @@ public:
 
     void updateInput() override {
         hidScanInput();
-        const u32 held = hidKeysHeld();
+        u32 held = hidKeysHeld();
+        // Buttons still down from the system keyboard stay ignored until released.
+        ignoredButtons_ &= held;
+        held &= ~ignoredButtons_;
         auto& io = ImGui::GetIO();
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
         static constexpr std::pair<u32, ImGuiKey> buttons[] = {
@@ -76,6 +79,7 @@ public:
         if (request.kind == TextKind::Number) swkbdSetNumpadKeys(&keyboard, L'-', L'.');
         std::string output(static_cast<std::size_t>(maxLength) * 4 + 1, '\0');
         const SwkbdButton button = swkbdInputText(&keyboard, output.data(), output.size());
+        ignoredButtons_ = ~0U;
         if (button != SWKBD_BUTTON_CONFIRM) return std::optional<std::string>{};
         output.resize(output.find('\0'));
         return std::optional<std::string>{output};
@@ -100,6 +104,7 @@ private:
     u32* socketBuffer_ = nullptr;
     bool socketsReady_ = false;
     bool cfgReady_ = false;
+    u32 ignoredButtons_ = 0;
 };
 
 }

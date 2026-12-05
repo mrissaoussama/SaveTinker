@@ -38,11 +38,10 @@ public:
                 {"ZL", tr("Undo")}, {"ZR", tr("Redo")}, {"+", tr("Write")}, {"B", tr("Back")}};
     }
 
-    bool requestClose(App& app) override {
+    bool requestClose(App&) override {
         if (document_ && document_->isDirty()) {
-            app.choose(tr("Unsaved changes"), tr("Your edits have not been written to the save."),
-                       {{tr("Write and close"), [this](App& app) { if (write(app)) app.pop(); }},
-                        {tr("Close without writing"), [](App& app) { app.pop(); }}});
+            reviewing_ = true;
+            closing_ = true;
             return false;
         }
         return true;
@@ -72,7 +71,13 @@ public:
         ImGui::EndChild();
 
         drawMenu(app);
-        if (reviewing_ && !drawReviewChanges(app, *document_, [this, &app] { write(app); })) reviewing_ = false;
+        if (reviewing_) {
+            const bool closing = closing_;
+            std::function<void()> onDiscard;
+            if (closing) onDiscard = [&app] { app.pop(); };
+            if (!drawReviewChanges(app, *document_, [this, &app, closing] { write(app, closing); }, {}, onDiscard))
+                reviewing_ = closing_ = false;
+        }
     }
 
 private:
@@ -203,6 +208,7 @@ private:
     void drawMenu(App& app) {
         ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 20, 0));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x * 0.8f, ImGui::GetIO().DisplaySize.y * 0.8f));
         if (!ImGui::BeginPopup("##hexmenu")) return;
         auto item = [&](const char* id, const std::string& label, const std::string& value = {}) {
             const bool chosen = ui::row(id, label, value).activated;
@@ -367,16 +373,11 @@ private:
         followCursor_ = true;
     }
 
-    bool write(App& app) {
-        auto written = writeSave(app, target_, *document_, tr("before hex edit"));
-        if (!written) {
-            app.showMessage(tr("Save not written"), written.error());
-            return false;
-        }
-        document_->markSaved();
-        app.reloadTitles();
-        app.toast(tr("Save written"));
-        return true;
+    void write(App& app, bool closeAfter) {
+        writeSaveAsync(app, target_, *document_, tr("before hex edit"), [this, closeAfter](App& app) {
+            document_->markSaved();
+            if (closeAfter) app.pop();
+        });
     }
 
     SaveTarget target_;
@@ -387,6 +388,7 @@ private:
     std::size_t visibleRows_ = 16;
     bool followCursor_ = false;
     bool reviewing_ = false;
+    bool closing_ = false;
     std::string error_;
     st::Bytes lastSearch_;
     std::string lastSearchText_;

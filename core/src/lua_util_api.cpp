@@ -99,7 +99,16 @@ int deflateCompressLua(lua_State* L) {
 
 template <DeflateFormat Format>
 int deflateDecompressLua(lua_State* L) {
-    auto result = deflateDecompress(asBytes(checkString(L, 1)), Format, kMaxDecompressedSize);
+    std::string_view dictionary;
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "dictionary");
+        if (!lua_isnil(L, -1)) dictionary = checkString(L, -1);
+        lua_pop(L, 1);
+    }
+    if (!dictionary.empty() && Format != DeflateFormat::Raw) return luaL_error(L, "a dictionary needs raw deflate (st.deflate)");
+    auto result = dictionary.empty() ? deflateDecompress(asBytes(checkString(L, 1)), Format, kMaxDecompressedSize)
+                                     : deflateDecompressWithDictionary(asBytes(checkString(L, 1)), asBytes(dictionary),
+                                                                       kMaxDecompressedSize);
     if (!result) return luaL_error(L, "%s", result.error().c_str());
     pushBytes(L, *result);
     return 1;

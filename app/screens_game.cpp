@@ -34,7 +34,7 @@ public:
         drawInfo(app, *entry);
         const auto running = app.platform().runningTitleId();
         if (running && (running->empty() || *running == titleId_))
-            ui::wrappedText(tr("This game is running. Close it from the HOME menu before editing or restoring."), ui::color::Warning);
+            ui::wrappedText(tr("Game running. Close it first."), ui::color::Warning);
 
         ui::sectionTitle(tr("Saves"));
         for (const auto& save : entry->saves) {
@@ -53,12 +53,11 @@ public:
         const auto genericCount = static_cast<std::size_t>(std::ranges::distance(generic));
         ui::sectionTitle(tr("Editors"));
         if (installed.size() == genericCount)
-            ui::dimText(tr("No editor installed for this game. Use the hex editor or look in your repositories."));
+            ui::dimText(tr("No editor for this game."));
         for (std::size_t i = 0; i < installed.size(); ++i) {
             const auto& editor = installed[i];
             if (i == installed.size() - genericCount) {
                 ui::sectionTitle(tr("Generic editors"));
-                ui::dimText(tr("Made for a game engine or save format rather than this game. They check the save when opened."));
             }
             const auto* game = editor.manifest.findGame(entry->info.platform, titleId_);
             const bool supported = !game || entry->info.displayVersion.empty() || game->supportsVersion(entry->info.displayVersion);
@@ -106,10 +105,15 @@ private:
     void drawSaveActions(App& app, const TitleEntry& entry) {
         ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 24, 0));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x * 0.8f, ImGui::GetIO().DisplaySize.y * 0.8f));
         if (!ImGui::BeginPopup("##saveactions")) return;
         ui::sectionTitle(app.saveLabel(selected_));
-        for (const auto& editor : app.editors().forGame(entry.info.platform, titleId_)) {
-            if (ui::row(("open-" + editor.manifest.id).c_str(), trf("Edit with {}", editor.manifest.name)).activated) {
+        auto editors = app.editors().forGame(entry.info.platform, titleId_);
+        std::ranges::stable_partition(editors, [&](const st::InstalledEditorInfo& editor) {
+            return !editor.manifest.findGame(entry.info.platform, titleId_)->generic();
+        });
+        for (const auto& editor : editors) {
+            if (ui::row(("open-" + editor.manifest.id).c_str(), editor.manifest.name).activated) {
                 ImGui::CloseCurrentPopup();
                 const auto* game = editor.manifest.findGame(entry.info.platform, titleId_);
                 const auto& version = entry.info.displayVersion;
@@ -117,7 +121,7 @@ private:
                     std::string supported;
                     for (const auto& pattern : game->versions) supported += (supported.empty() ? "" : ", ") + pattern;
                     app.confirm(tr("Untested game version"),
-                                trf("{} was made for version {} and this game is version {}. It may misread the save. A backup is made before anything is written.",
+                                trf("{} supports version {}; this game is {}.",
                                     editor.manifest.name, supported, version),
                                 tr("Open anyway"), [save = selected_, editor](App& app) { app.push(makeEditorScreen(app, save, editor)); });
                 } else {
@@ -174,7 +178,7 @@ public:
         ui::dimText(app.saveLabel(save_) + "  \xC2\xB7  " + save_.titleId);
         if (ui::row("##import", tr("Import a save from a folder..."), "", ui::color::Accent).activated) importSave(app);
         if (records.empty()) {
-            ui::emptyState(tr("No backups yet"), tr("Backups are made automatically before SaveTinker writes a save."));
+            ui::emptyState(tr("No backups yet"));
             return;
         }
         for (const auto& record : records) {
@@ -186,13 +190,14 @@ public:
         }
         ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 22, 0));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x * 0.8f, ImGui::GetIO().DisplaySize.y * 0.8f));
         if (ImGui::BeginPopup("##backupactions")) {
             ui::sectionTitle(selected_.createdAt);
             if (ui::row("##restore", tr("Restore this backup")).activated) {
                 ImGui::CloseCurrentPopup();
                 auto record = selected_;
                 auto save = save_;
-                app.confirm(tr("Restore backup?"), trf("The current save will be replaced by the backup from {}. A backup of the current save is made first.",
+                app.confirm(tr("Restore backup?"), trf("Replace the save with the backup from {}?",
                                                        record.createdAt),
                             tr("Restore"), [record, save](App& app) {
                                 auto mount = app.platform().mount(save);
@@ -241,7 +246,7 @@ private:
         pickPath(app, tr("Pick the folder that holds the save files"), FilePick::Folder, defaultBrowseFolder(),
                                  [save](App& app, const std::filesystem::path& folder) {
             app.confirm(tr("Import this save?"),
-                        trf("The current save will be replaced by the files in {}. A backup of the current save is made first.", st::pathToUtf8(folder)),
+                        trf("Replace the save with the files in {}?", st::pathToUtf8(folder)),
                         tr("Import"), [save, folder](App& app) {
                             auto mount = app.platform().mount(save);
                             if (!mount) return app.showMessage(tr("Cannot open the save"), mount.error());

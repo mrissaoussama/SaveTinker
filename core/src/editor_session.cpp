@@ -202,7 +202,14 @@ std::vector<UiOption> readOptions(lua_State* L, int index) {
         ++keyCount;
         lua_pop(L, 1);
     }
-    if (length > 0 && keyCount == length) {
+    // A sparse map such as {[1] = "a", [7] = "b"} can report a length too; it is a list only when every
+    // index up to that length is present.
+    bool list = length > 0 && keyCount == length;
+    for (lua_Integer i = 1; list && i <= length; ++i) {
+        list = lua_rawgeti(L, index, i) != LUA_TNIL;
+        lua_pop(L, 1);
+    }
+    if (list) {
         for (lua_Integer i = 1; i <= length; ++i) {
             lua_rawgeti(L, index, i);
             if (lua_type(L, -1) == LUA_TSTRING) {

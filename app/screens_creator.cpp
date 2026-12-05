@@ -183,7 +183,7 @@ public:
     void draw(App& app) override {
         auto& draft = editorDraft(app, titleId_);
         auto& manifest = draft.manifest;
-        ui::wrappedText(tr("Mark fields from the hex editor menu (Y), then install the result as an editor. The generated code can be edited later on a computer."),
+        ui::wrappedText(tr("Mark fields in the hex editor (Y menu)."),
                         ui::color::TextDim);
 
         ui::sectionTitle(tr("Editor"));
@@ -207,7 +207,7 @@ public:
                                           ? tr("None, any save opens")
                                           : std::format("{} @ 0x{:X}: {}", draft.detectFile, draft.magicOffset, st::toHex(draft.magic));
         if (ui::row("##signature", tr("Save signature"), signature).activated && !draft.detectFile.empty()) {
-            app.confirm(tr("Remove the signature?"), tr("The editor will open any save of this game."), tr("Remove"), [this](App& app) {
+            app.confirm(tr("Remove the signature?"), "", tr("Remove"), [this](App& app) {
                 auto& draft = editorDraft(app, titleId_);
                 draft.detectFile.clear();
                 draft.magic.clear();
@@ -216,7 +216,7 @@ public:
         }
 
         ui::sectionTitle(trf("Fields ({})", draft.fields.size()));
-        if (draft.fields.empty()) ui::dimText(tr("No fields yet. Open a save in the hex editor and choose \"Mark field here\"."));
+        if (draft.fields.empty()) ui::dimText(tr("No fields yet."));
         std::optional<std::size_t> removeIndex;
         for (std::size_t i = 0; i < draft.fields.size(); ++i) {
             const auto& field = draft.fields[i];
@@ -285,7 +285,7 @@ private:
             app.toast(trf("{} installed", installed->manifest.name));
         };
         if (auto existing = app.editors().find(draft.manifest.id)) {
-            app.confirm(tr("Replace the installed editor?"), trf("{} v{} uses the same identifier and will be replaced.",
+            app.confirm(tr("Replace the installed editor?"), trf("Replaces {} v{}.",
                                                                  existing->manifest.name, existing->manifest.version),
                         tr("Replace"), std::move(doInstall));
             return;

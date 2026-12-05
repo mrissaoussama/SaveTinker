@@ -26,6 +26,10 @@ struct Settings {
     std::string language = "auto";
     bool checkUpdatesOnStart = true;
     std::string skippedVersion;
+    // Games tab order: name, recent, editors, saves or title_id.
+    std::string gameSort = "name";
+    // Leaves out saves of the console's own programs (Switch title ids below 0100000000010000 or from 8000...).
+    bool hideSystemSaves = true;
     std::vector<RepoEntry> repos;
     // Folders searched for loose save files (GBA, DS). Empty means the platform defaults.
     std::vector<std::string> saveFolders;

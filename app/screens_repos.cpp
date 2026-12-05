@@ -47,7 +47,7 @@ const st::RepoEditorEntry* findRepoEditor(const st::RepoSource* repo, const std:
 // A size or checksum that no longer matches usually means the repository was updated after it was last loaded.
 void downloadFailed(App& app, const std::string& error) {
     if (error.find("mismatch") == std::string::npos) return app.showMessage(tr("Download failed"), error);
-    app.toast(tr("The repository changed since it was loaded. It was refreshed, try again."), true);
+    app.toast(tr("Repository changed. Try again."), true);
     app.refreshRepos(false);
 }
 
@@ -67,7 +67,7 @@ void installDependencies(App& app, std::vector<st::Dependency> pending, std::vec
     const auto match = app.catalog().findPackage(dependency.id, dependency.version);
     if (!match.editor) {
         app.showMessage(tr("Library not found"),
-                        trf("{} ({}) is not listed in any of your repositories. Add the repository that provides it, then install again.",
+                        trf("{} ({}) not found in your repositories.",
                             dependency.id, dependency.version));
         return;
     }
@@ -180,8 +180,8 @@ public:
             const auto users = app.editors().dependents(id);
             std::string usedBy;
             for (const auto& user : users) usedBy += "\n  " + user;
-            const std::string message = users.empty() ? tr("Backups and saves are not affected.")
-                                                      : trf("These editors need it and will stop working:{}", usedBy);
+            const std::string message = users.empty() ? std::string()
+                                                      : trf("Needed by:{}", usedBy);
             app.confirm(trf("Remove {}?", manifest.name), message, tr("Remove"), [id](App& app) {
                 if (auto removed = app.editors().remove(id); !removed) return app.showMessage(tr("Could not remove"), removed.error());
                 app.pop();
@@ -267,6 +267,7 @@ private:
     void drawOptions(App& app, st::RepoEntry& entry) {
         ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 20, 0));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x * 0.8f, ImGui::GetIO().DisplaySize.y * 0.8f));
         if (!ImGui::BeginPopup("##repooptions")) return;
         if (ui::row("##refresh", tr("Refresh")).activated) {
             ImGui::CloseCurrentPopup();
@@ -281,7 +282,7 @@ private:
         if (ui::row("##remove", tr("Remove repository"), "", ui::color::Danger).activated) {
             ImGui::CloseCurrentPopup();
             const auto url = url_;
-            app.confirm(tr("Remove repository?"), url + tr("\n\nInstalled editors stay installed."), tr("Remove"), [url](App& app) {
+            app.confirm(tr("Remove repository?"), url, tr("Remove"), [url](App& app) {
                 std::erase_if(app.settings().repos, [&](const st::RepoEntry& e) { return e.url == url; });
                 app.catalog().removeRepo(url);
                 app.saveSettings();
@@ -320,7 +321,7 @@ public:
         ui::dimText(trf("From {}", repo->index.name) + (entry->size ? "  \xC2\xB7  " + ui::formatSize(entry->size) : "") +
                     (entry->updated.empty() ? "" : "  \xC2\xB7  updated " + entry->updated));
         if (entry->sha256.empty())
-            ui::wrappedText(tr("The repository does not list a checksum for this download."), ui::color::Warning);
+            ui::wrappedText(tr("No checksum listed."), ui::color::Warning);
 
         ui::sectionTitle(tr("Actions"));
         const auto installed = app.editors().find(id_);
@@ -433,8 +434,7 @@ private:
         if (!data.empty()) summary += trf("  \xC2\xB7  data files: {}", data.size());
         ui::dimText(summary);
         if (package_.manifest.gameData)
-            ui::wrappedText(tr("Reads this game's own files (read only)."), ui::color::Warning);
-        ui::dimText(tr("Editors run in a sandbox without file, network or system access. They can only change the save being edited, and a backup is made first."));
+            ui::wrappedText(tr("Reads game files"), ui::color::Warning);
         ImGui::Spacing();
     }
 

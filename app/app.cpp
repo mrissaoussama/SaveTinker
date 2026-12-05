@@ -73,6 +73,21 @@ void App::saveSettings() {
     if (!st::saveSettings(settingsPath_, settings_)) toast(tr("Could not save settings"), true);
 }
 
+namespace {
+
+bool isSwitchSystemTitle(const std::string& titleId) {
+    if (titleId.size() != 16) return false;
+    std::uint64_t value = 0;
+    for (const char c : titleId) {
+        const int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        if (digit < 0) return false;
+        value = value << 4 | static_cast<std::uint64_t>(digit);
+    }
+    return value < 0x0100000000010000ull || value >= 0x8000000000000000ull;
+}
+
+}
+
 void App::reloadTitles() {
     titles_.clear();
     userNames_.clear();
@@ -88,7 +103,13 @@ void App::reloadTitles() {
         }
         entry.saves.push_back(std::move(save));
     }
+    const bool switchIds = platform_->gamePlatform() == "switch" || platform_->gamePlatform() == "switch2";
     for (auto& [id, entry] : byId) {
+        if (settings_.hideSystemSaves) {
+            std::erase_if(entry.saves, [](const st::SaveInfo& save) { return save.kind == st::SaveKind::System; });
+            // System programs have no application record, so no name either; that also keeps the PC demo games.
+            if (switchIds && entry.info.name.empty() && isSwitchSystemTitle(id)) continue;
+        }
         if (entry.saves.empty()) continue;
         if (entry.info.name.empty()) entry.info.name = id;
         titles_.push_back(std::move(entry));
@@ -373,7 +394,9 @@ void App::applyStyle() {
 
 void App::frame() {
     ui::beginFrame();
-    popupWasOpen_ = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    // ImGui closes a popup on B (nav cancel) inside NewFrame, before this runs, so the state from the end of
+    // the previous frame decides whether B already went to a popup and must not also leave the screen.
+    popupWasOpen_ = popupOpenAtEnd_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     scale_ = std::max(0.5f, display.y / 720.0f) * settings_.uiScale;
     if (scale_ != appliedScale_) applyStyle();
@@ -415,6 +438,7 @@ void App::frame() {
     ui::dragScroll();
     handleFooterTaps();
     retired_.clear();
+    popupOpenAtEnd_ = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 }
 
 void App::handleBack() {
@@ -603,12 +627,14 @@ void App::drawDialog() {
         ImGui::TextWrapped("%s", dialog_->title.c_str());
         ImGui::PopStyleColor();
         ImGui::Spacing();
-        ImGui::BeginChild("##message", ImVec2(0, std::min(ImGui::GetFontSize() * 14,
-                                                           ImGui::CalcTextSize(dialog_->message.c_str(), nullptr, false,
-                                                                               ImGui::GetFontSize() * 26).y + 8)));
-        ImGui::TextWrapped("%s", dialog_->message.c_str());
-        ImGui::EndChild();
-        ImGui::Spacing();
+        if (!dialog_->message.empty()) {
+            ImGui::BeginChild("##message", ImVec2(0, std::min(ImGui::GetFontSize() * 14,
+                                                               ImGui::CalcTextSize(dialog_->message.c_str(), nullptr, false,
+                                                                                   ImGui::GetFontSize() * 26).y + 8)));
+            ImGui::TextWrapped("%s", dialog_->message.c_str());
+            ImGui::EndChild();
+            ImGui::Spacing();
+        }
 
         bool done = false;
         std::function<void(App&)> action;

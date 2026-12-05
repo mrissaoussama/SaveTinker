@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+- `st.deflate.decompress` takes a preset dictionary: `{dictionary = data}`.
+- Option and bit maps whose keys happen to look like a list with gaps are read as maps instead of failing.
+- Switch: controllers on any player slot work, not only player 1 and handheld (docked Joy-Cons and Pro Controllers).
+- Switch: game names show again on firmware 21, which stores them compressed.
+- Games tab: Y changes the order (name, recently played, editors first, most saves, title ID); the choice is kept.
+- Settings: hide system saves (on by default).
+- Menus and option lists stop at 80% of the screen and scroll instead of growing past it.
+- The D-pad scrolls to text above the first or below the last row before wrapping around, like the stick.
+- Search works again after the first one: the button that closed the system keyboard no longer reaches the app.
+
 ## 0.1.0
 
 First public beta.

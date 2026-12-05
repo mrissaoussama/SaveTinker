@@ -16,8 +16,10 @@ public:
         socketInitializeDefault();
         plInitialize(PlServiceType_User);
         setInitialize();
-        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-        padInitializeDefault(&pad_);
+        // Read every controller, not only player 1 and handheld: docked Joy-Cons or a Pro Controller can be
+        // assigned to another player, and SDL configures eight players after this anyway.
+        padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+        padInitializeAny(&pad_);
     }
 
     ~SwitchSystem() override {
@@ -51,7 +53,10 @@ public:
 
     void updateInput() override {
         padUpdate(&pad_);
-        const u64 held = padGetButtons(&pad_);
+        u64 held = padGetButtons(&pad_);
+        // Buttons still down from the system keyboard (its OK press) stay ignored until released.
+        ignoredButtons_ &= held;
+        held &= ~ignoredButtons_;
         auto& io = ImGui::GetIO();
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
         static constexpr std::pair<u64, ImGuiKey> buttons[] = {
@@ -98,6 +103,7 @@ public:
         char output[1024] = {};
         const Result rc = swkbdShow(&keyboard, output, sizeof(output));
         swkbdClose(&keyboard);
+        ignoredButtons_ = ~0ULL;
         if (R_FAILED(rc)) return std::optional<std::string>{};
         return std::optional<std::string>{std::string(output)};
     }
@@ -120,7 +126,7 @@ public:
     }
 
     std::string environmentWarning() const override {
-        return appletMode_ ? "Album mode: less memory. Hold R while starting a game to launch with full memory." : "";
+        return appletMode_ ? "Album mode: limited memory" : "";
     }
 
     bool limitedMemory() const override { return appletMode_; }
@@ -137,6 +143,7 @@ public:
 
 private:
     PadState pad_{};
+    u64 ignoredButtons_ = 0;
     bool appletMode_ = false;
 };
 
