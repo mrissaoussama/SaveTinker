@@ -2,8 +2,7 @@
 
 [![Build](https://github.com/mrissaoussama/SaveTinker/actions/workflows/build.yml/badge.svg)](https://github.com/mrissaoussama/SaveTinker/actions/workflows/build.yml)
 
-Save editor for Switch, Switch 2, 3DS and PC. Each game is handled by a Lua editor installed from a repository,
-like a source in a homebrew store.
+Save editor for Switch, Switch 2, 3DS and PC. Each game is handled by a Lua editor installed from a repository or manually.
 
 - Backs up a save before the first write. Backups can be restored or exported, and saves imported from a folder.
 - Switch and Switch 2: game saves, including Switch games on Switch 2.
