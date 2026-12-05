@@ -99,7 +99,7 @@ public:
             if (relaunch.activated) offerFullMemory(app);
         }
         if (detectWarning_) {
-            ui::wrappedText(detectReason_.empty() ? tr("Save not recognised by this editor.")
+            ui::wrappedText(detectReason_.empty() ? tr("Save not recognized by this editor.")
                                                   : detectReason_,
                             ui::color::Warning);
         }
@@ -689,11 +689,10 @@ private:
             const ImVec2 at = app.footerTextPosition();
             const float room = app.footerTextRoom() - ImGui::GetFontSize() * 0.5f;
             if (room >= ImGui::GetFontSize() * 8.0f) {
-                // Long help pans in place beside the hints instead of jumping above the footer.
                 ui::drawScrollingText(draw, focusedHelp_, at, room, at.y - ImGui::GetFontSize() * 0.3f, at.y + ImGui::GetFontSize() * 1.3f,
                                       ui::color::TextDim, true);
             } else {
-                // No room beside the hints (small screens): show it on its own line just above the footer.
+                // Small screens: own line above the footer.
                 const float line = ImGui::GetFontSize() * 1.4f;
                 const float top = at.y - line - ImGui::GetFontSize() * 0.4f;
                 const float width = ImGui::GetIO().DisplaySize.x - at.x * 2;

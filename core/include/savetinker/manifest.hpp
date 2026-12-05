@@ -22,7 +22,7 @@ inline constexpr std::string_view Pc = "pc";
 }
 
 std::string platformDisplayName(std::string_view platformId);
-// The id a game is published under: Switch 2 plays Switch games, so its titles are written as "switch".
+// Switch 2 reports "switch": it plays Switch games.
 std::string_view gameTargetPlatform(std::string_view platformId);
 bool isValidTitleId(std::string_view titleId);
 std::string normalizeTitleId(std::string_view titleId);

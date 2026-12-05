@@ -89,7 +89,6 @@ bool gameRow(App& app, const TitleEntry& title, std::size_t installedEditors, st
     draw->AddText(ImVec2(textX, start.y + pad * 1.3f + ImGui::GetFontSize()), ui::color::TextDim, detail.c_str());
 
     if (installedEditors) {
-        // A green dot marks a game that has an editor ready; a number beside it counts several.
         const float radius = ImGui::GetFontSize() * 0.3f;
         const std::string count = installedEditors > 1 ? std::to_string(installedEditors) : "";
         const float countWidth = count.empty() ? 0 : ImGui::CalcTextSize(count.c_str()).x + radius;
@@ -240,7 +239,6 @@ private:
             if (editor.manifest.library()) platforms = tr("Library");
             const auto update = std::ranges::find_if(updates, [&](const st::EditorUpdate& u) { return u.editor->id == editor.manifest.id; });
             const bool hasUpdate = update != updates.end();
-            // An arrow and the new version mark an update, so the row needs no extra words.
             const std::string value = hasUpdate ? std::string(ui::glyph("â", "^")) + " v" + update->editor->version
                                                 : "v" + editor.manifest.version;
             if (ui::row(editor.manifest.id.c_str(), editor.manifest.name + "   " + platforms, value,

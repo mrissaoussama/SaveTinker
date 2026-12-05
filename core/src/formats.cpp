@@ -250,8 +250,7 @@ private:
     }
 
     BymlValue value(std::uint8_t type, std::size_t offset, int depth) {
-        // Containers may point at the same child many times; without a cap a small file could expand into
-        // billions of values. A real document has at most one value per few bytes of file.
+        // Shared children could expand a small file into billions of values; cap by file size.
         if (++values_ > budget_) throw FormatError("BYML has more values than its size allows");
         BymlValue result;
         const std::uint32_t raw = reader_.u32(offset);

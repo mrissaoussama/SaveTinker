@@ -292,7 +292,7 @@ int run(const Arguments& args) {
 
     auto detected = host.detect();
     if (!detected) throw std::runtime_error("detect failed: " + detected.error());
-    if (!*detected) std::println(stderr, "warning: detect() does not recognise this save");
+    if (!*detected) std::println(stderr, "warning: detect() does not recognize this save");
     if (auto version = host.saveVersion(); !version) {
         throw std::runtime_error("save_version failed: " + version.error());
     } else if (*version) {

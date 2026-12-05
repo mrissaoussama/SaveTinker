@@ -74,13 +74,10 @@ jobs:
           done
           cp README.md THIRD_PARTY_NOTICES.md dist/SaveTinker/
           (cd dist && zip -r SaveTinker-windows.zip SaveTinker)
-          cp dist/SaveTinker/SaveTinker.exe dist/SaveTinker.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: |
-            dist/SaveTinker-windows.zip
-            dist/SaveTinker.exe
+          path: dist/SaveTinker-windows.zip
 
   switch:
     name: Switch
@@ -166,11 +163,16 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: 3DS QR code
+        run: |
+          sudo apt-get install -y qrencode
+          qrencode -s 8 -o artifacts/SaveTinker-3ds-qr.png \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/SaveTinker.3dsx"
       - name: Write checksums
         working-directory: artifacts
         # The in-app updater refuses a release without <asset>.sha256 next to the asset.
         run: |
-          for file in SaveTinker.nro SaveTinker-switch2.nro SaveTinker.3dsx SaveTinker.exe SaveTinker-windows.zip; do
+          for file in SaveTinker.nro SaveTinker-switch2.nro SaveTinker.3dsx SaveTinker-windows.zip; do
             sha256sum "$file" > "$file.sha256"
           done
           ls -la
@@ -182,5 +184,11 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           version="${GITHUB_REF_NAME#v}"
           notes=$(awk -v v="## ${version%%-*}" '$0 ~ "^## " { if (found) exit; if (index($0, v) == 1) { found = 1; next } } found' CHANGELOG.md)
+          qr="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/SaveTinker-3ds-qr.png"
+          notes="${notes:-See CHANGELOG.md}
+
+          3DS download:
+
+          ![3DS QR code]($qr)"
           gh release create "$GITHUB_REF_NAME" artifacts/* --title "SaveTinker $GITHUB_REF_NAME" \
-            --notes "${notes:-See CHANGELOG.md}" $prerelease
+            --notes "$notes" $prerelease

@@ -111,7 +111,6 @@ public:
     // Games named by installed editors and by the repository catalog, for linking added saves.
     std::vector<st::GameTarget> knownGames();
     ImVec2 footerTextPosition() const { return footerLeft_; }
-    // Width left of the button hints, for status text.
     float footerTextRoom() const { return footerRoom_; }
 
 private:
@@ -191,7 +190,6 @@ private:
 enum class FilePick { File, Folder, Either };
 
 std::unique_ptr<Screen> makeMainScreen();
-// Lets the user walk the SD card (or the disks on PC) and pick a file or folder.
 std::unique_ptr<Screen> makeFileBrowser(std::string title, FilePick pick, std::filesystem::path start,
                                         std::function<void(App&, const std::filesystem::path&)> onPick);
 std::filesystem::path defaultBrowseFolder();

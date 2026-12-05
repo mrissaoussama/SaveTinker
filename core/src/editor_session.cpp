@@ -819,8 +819,7 @@ std::expected<UiValue, std::string> EditorSession::originalValue(const UiNode& n
 }
 
 const EditorSession::Tracked* EditorSession::findTracked(const UiNode& node) {
-    // Several bindings can share a widget id (a page that shows the selected slot), so the entry must also
-    // read the value the widget shows now.
+    // Several bindings can share a widget id (e.g. a selected-slot page), so the value must match too.
     for (const auto& item : tracked_) {
         if (item.node.id != node.id) continue;
         auto current = readBinding(trackedTable_, item.bindingRef);
@@ -831,8 +830,7 @@ const EditorSession::Tracked* EditorSession::findTracked(const UiNode& node) {
 
 void EditorSession::track(const UiNode& node) {
     if (!node.bindingRef || findTracked(node)) return;
-    // Before any size change the loaded bytes still fit the getter; after one, the value shown just before this
-    // first edit is the best record of the loaded value.
+    // After a size change the getter no longer fits the loaded bytes; the value shown before this edit is used.
     UiValue before = node.value;
     if (!host_.document().sizeChanged()) {
         auto loaded = host_.document().withOriginals([&] { return readBinding(refsTable_, node.bindingRef); });

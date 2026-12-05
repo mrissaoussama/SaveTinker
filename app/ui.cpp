@@ -188,7 +188,6 @@ void drawScrollingText(ImDrawList* draw, const std::string& text, ImVec2 positio
     if (text.empty() || width <= 0) return;
     const float textWidth = ImGui::CalcTextSize(text.c_str()).x;
     float offset = 0;
-    // Text wider than its space pans back and forth while the row is focused, so long labels stay readable.
     if (scroll && textWidth > width) {
         const float overflow = textWidth - width;
         const float speed = ImGui::GetFontSize() * 2.5f;

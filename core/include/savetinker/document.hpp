@@ -38,7 +38,7 @@ public:
     explicit Document(std::size_t historyLimit = 1000) : historyLimit_(historyLimit) {}
 
     void addFile(const std::string& name, Bytes content);
-    // The content is read the first time something asks for it, so files an editor never opens cost no memory.
+    // Read on first access.
     void addLazyFile(const std::string& name, std::uint64_t size, FileLoader loader);
     bool hasFile(const std::string& name) const { return files_.contains(name) || pending_.contains(name); }
     bool isLoaded(const std::string& name) const { return files_.contains(name); }

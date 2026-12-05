@@ -25,7 +25,7 @@ TEST_CASE("identical texts diff to nothing but context") {
     CHECK(std::ranges::all_of(diff, [](const st::DiffLine& l) { return l.kind == DiffKind::Same; }));
 }
 
-TEST_CASE("highlighter recognises lua tokens") {
+TEST_CASE("highlighter recognizes lua tokens") {
     st::LuaHighlighter highlighter;
     const auto tokens = highlighter.line(R"(local x = st.save:file("a") -- note)");
     REQUIRE(tokens.size() >= 6);

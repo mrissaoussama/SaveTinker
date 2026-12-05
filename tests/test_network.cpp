@@ -3,6 +3,7 @@
 #include <map>
 
 #include "savetinker/checksum.hpp"
+#include "savetinker/editor_store.hpp"
 #include "savetinker/network.hpp"
 #include "savetinker/qr.hpp"
 #include "savetinker/settings.hpp"
@@ -151,6 +152,24 @@ TEST_CASE("updater replaces the app only when the checksum matches") {
 
     st::AppUpdater unconfigured(client, "", "0.1.0", "SaveTinker.nro");
     CHECK_FALSE(unconfigured.check().has_value());
+}
+
+TEST_CASE("updater unpacks a zip release next to the app") {
+    test::TempDir dir;
+    FakeHttpClient client;
+    const auto zip = st::writeZip({{"SaveTinker/SaveTinker.exe", st::Bytes{'n', 'e', 'w'}},
+                                   {"SaveTinker/SDL2.dll", st::Bytes{'d', 'l', 'l'}}});
+    const std::string body(zip.begin(), zip.end());
+    client.serve("https://x/SaveTinker-windows.zip", body);
+    client.serve("https://x/SaveTinker-windows.zip.sha256", st::toHex(st::sha256(test::viewOf(body))));
+    const auto target = dir.path() / "SaveTinker.exe";
+    test::writeFile(target, "old");
+
+    st::AppUpdater updater(client, "owner/repo", "0.1.0", "SaveTinker-windows.zip");
+    st::ReleaseInfo release{"0.2.0", "", "", "https://x/SaveTinker-windows.zip", "https://x/SaveTinker-windows.zip.sha256"};
+    REQUIRE(updater.install(release, target).has_value());
+    CHECK(test::readFile(target) == "new");
+    CHECK(test::readFile(dir.path() / "SDL2.dll") == "dll");
 }
 
 TEST_CASE("settings round trip with clamping") {

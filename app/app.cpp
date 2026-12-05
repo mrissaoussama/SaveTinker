@@ -30,8 +30,10 @@ constexpr const char* kAppAsset = "SaveTinker-switch2.nro";
 constexpr const char* kAppAsset = "SaveTinker.nro";
 #elif defined(__3DS__)
 constexpr const char* kAppAsset = "SaveTinker.3dsx";
+#elif defined(_WIN32)
+constexpr const char* kAppAsset = "SaveTinker-windows.zip";
 #else
-constexpr const char* kAppAsset = "SaveTinker.exe";
+constexpr const char* kAppAsset = "SaveTinker";  // no Linux release
 #endif
 
 double now() {
@@ -107,7 +109,7 @@ void App::reloadTitles() {
     for (auto& [id, entry] : byId) {
         if (settings_.hideSystemSaves) {
             std::erase_if(entry.saves, [](const st::SaveInfo& save) { return save.kind == st::SaveKind::System; });
-            // System programs have no application record, so no name either; that also keeps the PC demo games.
+            // System programs have no name; this also keeps the PC demo games.
             if (switchIds && entry.info.name.empty() && isSwitchSystemTitle(id)) continue;
         }
         if (entry.saves.empty()) continue;
@@ -394,8 +396,7 @@ void App::applyStyle() {
 
 void App::frame() {
     ui::beginFrame();
-    // ImGui closes a popup on B (nav cancel) inside NewFrame, before this runs, so the state from the end of
-    // the previous frame decides whether B already went to a popup and must not also leave the screen.
+    // ImGui closes popups on B inside NewFrame, so use last frame's popup state to avoid also leaving the screen.
     popupWasOpen_ = popupOpenAtEnd_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     scale_ = std::max(0.5f, display.y / 720.0f) * settings_.uiScale;
@@ -456,7 +457,7 @@ void App::drawHeader(ImDrawList* draw, ImVec2 origin, float width, float height)
     const std::string right = warning.empty() ? "v" SAVETINKER_VERSION : warning;
     const float rightWidth = ImGui::CalcTextSize(right.c_str()).x;
 
-    // On narrow screens the first steps of the path give way, so the current screen stays readable.
+    // Narrow screens drop the leading path parts first.
     const std::string separator = std::string("  ") + ui::glyph("\xE2\x80\xBA", ">") + "  ";
     const float left = origin.x + ImGui::CalcTextSize(name).x;
     const float room = origin.x + width - rightWidth - ImGui::GetFontSize() - left;
@@ -487,7 +488,7 @@ void App::drawFooter(ImDrawList* draw, ImVec2 origin, float width, float height)
         hints.erase(partner);
         break;
     }
-    // When the hints do not fit (3DS), the ones for secondary buttons go first; those buttons still work.
+    // Hints that do not fit (3DS) drop secondary buttons first; the buttons still work.
     auto hintsWidth = [&] {
         float total = 0;
         for (const auto& hint : hints)

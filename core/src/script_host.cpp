@@ -284,7 +284,6 @@ struct ScriptHost::Impl {
         lua_setfield(L, -2, "api_version");
 
         lua_newtable(L);
-        // Editors written for Switch check for "switch"; the name still says Switch 2.
         setStringField("id", std::string(gameTargetPlatform(context.platform)));
         setStringField("name", platformDisplayName(context.platform));
         lua_setfield(L, -2, "platform");

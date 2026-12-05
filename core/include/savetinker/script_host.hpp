@@ -70,7 +70,6 @@ public:
     std::expected<void, std::string> call(int argumentCount, int resultCount);
 
     bool hasFunction(const char* name);
-    // The save format version reported by the editor's save_version(save), if it defines one.
     std::expected<std::optional<std::string>, std::string> saveVersion();
     std::expected<bool, std::string> detect();
     const std::string& detectReason() const;

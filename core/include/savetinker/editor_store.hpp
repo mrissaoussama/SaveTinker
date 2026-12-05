@@ -73,7 +73,6 @@ public:
     std::vector<Dependency> missingDependencies(const EditorManifest& manifest) const;
     // Folders of every installed dependency, nearest first, for require.
     std::vector<std::filesystem::path> dependencyFolders(const EditorManifest& manifest) const;
-    // Installed editors that list `id` as a dependency.
     std::vector<std::string> dependents(std::string_view id) const;
 
 private:

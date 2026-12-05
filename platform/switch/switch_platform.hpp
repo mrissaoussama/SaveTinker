@@ -11,7 +11,6 @@ public:
     SwitchPlatform();
     ~SwitchPlatform() override;
 
-    // Switch 2 runs Switch games too; editors made for "switch" still match there (see GameTarget::matches).
     std::string gamePlatform() const override;
     std::filesystem::path dataRoot() const override { return "sdmc:/switch/SaveTinker"; }
 
@@ -22,7 +21,6 @@ public:
     std::expected<std::unique_ptr<SaveMount>, std::string> mount(const SaveInfo& save) override;
     std::expected<std::shared_ptr<GameData>, std::string> openGameData(const std::string& titleId) override;
 
-    // Launched from the album instead of over a game: less memory available.
     bool appletMode() const;
 
 private:

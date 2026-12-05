@@ -51,7 +51,6 @@ void downloadFailed(App& app, const std::string& error) {
     app.refreshRepos(false);
 }
 
-// Downloads and installs each listed dependency in turn, then the ones those need.
 void installDependencies(App& app, std::vector<st::Dependency> pending, std::vector<std::string> done = {}) {
     while (!pending.empty() && std::ranges::find(done, pending.front().id) != done.end()) pending.erase(pending.begin());
     if (pending.empty()) {
@@ -238,7 +237,6 @@ public:
         if (repo) {
             for (const auto& editor : repo->index.editors) {
                 const auto installed = app.editors().find(editor.id);
-                // Installed editors show a green dot; an arrow marks a newer version.
                 std::string state = "v" + editor.version;
                 ImU32 stateColor = ui::color::TextDim;
                 if (installed) {

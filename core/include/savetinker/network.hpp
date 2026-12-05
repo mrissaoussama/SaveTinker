@@ -28,7 +28,7 @@ public:
                                                          const ProgressCallback& progress = {}) = 0;
 };
 
-// Only https is fetched: editors and app updates must not come over a connection anyone can change.
+// https only.
 bool isHttpsUrl(std::string_view url);
 
 std::expected<Bytes, std::string> download(HttpClient& client, const std::string& url, std::uint64_t maxBytes,

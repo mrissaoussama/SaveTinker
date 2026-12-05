@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include "savetinker/checksum.hpp"
+#include "savetinker/editor_store.hpp"
 #include "savetinker/version.hpp"
 
 namespace st {
@@ -171,6 +172,33 @@ std::expected<std::optional<ReleaseInfo>, std::string> parseLatestRelease(std::s
     return std::optional<ReleaseInfo>{std::move(release)};
 }
 
+// Windows will not overwrite a running program or a loaded DLL but lets it be renamed: move it aside first.
+static std::expected<void, std::string> replaceFile(const fs::path& target, ByteView content) {
+    const fs::path staged = target.string() + ".new";
+    std::error_code error;
+    try {
+        if (target.has_parent_path()) fs::create_directories(target.parent_path(), error);
+        writeBinaryFile(staged, content);
+    } catch (const std::exception& failure) {
+        return std::unexpected(failure.what());
+    }
+    fs::rename(staged, target, error);
+    if (!error) return {};
+    const fs::path old = target.string() + ".old";
+    std::error_code ignored;
+    fs::remove(old, ignored);
+    error.clear();
+    fs::rename(target, old, error);
+    if (!error) fs::rename(staged, target, error);
+    if (error) {
+        fs::rename(old, target, ignored);
+        fs::remove(staged, ignored);
+        return std::unexpected("cannot replace " + target.filename().string() + ": " + error.message());
+    }
+    fs::remove(old, ignored);  // fails while the old file is in use; the next update clears it
+    return {};
+}
+
 AppUpdater::AppUpdater(HttpClient& client, std::string repoSlug, std::string currentVersion, std::string assetName)
     : client_(client), repoSlug_(std::move(repoSlug)), currentVersion_(std::move(currentVersion)), assetName_(std::move(assetName)) {}
 
@@ -195,28 +223,18 @@ std::expected<void, std::string> AppUpdater::install(const ReleaseInfo& release,
     if (toHex(sha256(*body)) != expectedHash)
         return std::unexpected("checksum mismatch, update not installed");
 
-    const fs::path staged = target.string() + ".new";
-    std::error_code error;
-    try {
-        writeBinaryFile(staged, *body);
-    } catch (const std::exception& failure) {
-        return std::unexpected(failure.what());
-    }
-    fs::rename(staged, target, error);
-    if (error) {
-        // Windows will not overwrite a running program but lets it be renamed: move it aside first.
-        const fs::path old = target.string() + ".old";
-        std::error_code ignored;
-        fs::remove(old, ignored);
-        error.clear();
-        fs::rename(target, old, error);
-        if (!error) fs::rename(staged, target, error);
-        if (error) {
-            fs::rename(old, target, ignored);
-            fs::remove(staged, ignored);
-            return std::unexpected("cannot replace the app: " + error.message());
-        }
-        fs::remove(old, ignored);  // fails while the old program still runs; the next update clears it
+    if (!assetName_.ends_with(".zip")) return replaceFile(target, *body);
+
+    // A zip holds one top folder (SaveTinker/) with the program and the DLLs it loads.
+    PackageLimits limits;
+    limits.maxFileSize = limits.maxTotalSize = kMaxAppSize;
+    auto files = readZip(*body, limits);
+    if (!files) return std::unexpected(files.error());
+    for (const auto& file : *files) {
+        const auto slash = file.path.find('/');
+        if (slash == std::string::npos) continue;
+        auto replaced = replaceFile(target.parent_path() / fs::path(file.path.substr(slash + 1)), file.content);
+        if (!replaced) return replaced;
     }
     return {};
 }

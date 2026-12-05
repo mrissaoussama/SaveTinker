@@ -100,9 +100,8 @@ void DirectorySaveMount::write(const std::string& path, ByteView data) {
         fs::rename(temporary, target);
         return;
     }
-    // The save journal holds `chunkSize_` bytes between commits, counted across every file written since the
-    // last commit. A file that fits is written whole within one commit, so it is never left half written; only a
-    // file larger than the journal is split, and then the backup made before the write is the way back.
+    // The journal holds `chunkSize_` bytes between commits, across all files. A file that fits is written in one
+    // commit; a larger one is split, and the pre-write backup is the fallback.
     const bool budgeted = chunkSize_ > 0 && commitHook_;
     if (budgeted && uncommitted_ > 0 && uncommitted_ + data.size() > chunkSize_) {
         commitHook_();

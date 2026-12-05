@@ -99,8 +99,7 @@ public:
             fill(fsPath, path, data);
             return;
         }
-        // A new size means a new file. Write it beside the old one first, so the old file is only deleted once
-        // the new content is safely on the card; nothing here has a journal to fall back on.
+        // New size means a new file: write it beside the old one before deleting the old (no journal here).
         const std::string temporary = fsPath + ".savetinker-tmp";
         FSUSER_DeleteFile(archive_, fsMakePath(PATH_ASCII, temporary.c_str()));
         const bool staged = tryCreateAndFill(temporary, data);
@@ -111,8 +110,7 @@ public:
         if (staged && R_SUCCEEDED(FSUSER_RenameFile(archive_, fsMakePath(PATH_ASCII, temporary.c_str()), archive_,
                                                     fsMakePath(PATH_ASCII, fsPath.c_str()))))
             return;
-        // No room for a second copy, or the archive cannot rename: write in place. The backup taken before the
-        // first write holds the old file if this fails.
+        // No room or no rename: write in place; the backup is the fallback.
         createAndFill(fsPath, path, data);
         if (staged) FSUSER_DeleteFile(archive_, fsMakePath(PATH_ASCII, temporary.c_str()));
     }
