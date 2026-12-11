@@ -1,6 +1,5 @@
 # SaveTinker
 
-[![Build](https://github.com/mrissaoussama/SaveTinker/actions/workflows/build.yml/badge.svg)](https://github.com/mrissaoussama/SaveTinker/actions/workflows/build.yml)
 
 Save editor for Switch, Switch 2, 3DS and PC. Each game is handled by a Lua editor installed from a repository or manually.
 
