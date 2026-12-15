@@ -95,10 +95,11 @@ struct FilterChoice {
 };
 
 bool gameRow(App& app, const TitleEntry& title, std::size_t installedEditors, std::size_t repoEditors) {
-    const float height = ImGui::GetFontSize() * 3.4f;
+    // Two lines of text and an icon; follows the row height so the interface size changes it too.
+    const float height = std::max(ImGui::GetFontSize() * 2.6f, ui::rowHeight() * 1.48f);
     const ImVec2 start = ImGui::GetCursorScreenPos();
     const auto result = ui::row(title.info.titleId.c_str(), "", "", ui::color::TextDim, false, height);
-    const float pad = ImGui::GetFontSize() * 0.5f;
+    const float pad = height * 0.147f;
     const float iconSize = height - pad * 2;
 
     const ImVec2 after = ImGui::GetCursorScreenPos();

@@ -31,8 +31,11 @@ public:
     virtual void whileTaskRuns() {}
     // Layout of a 720p screen scaled to the display, but never below this.
     virtual float minimumScale() const { return 0.5f; }
-    // Row height in lines of text.
-    virtual float rowLines() const { return 2.3f; }
+    // Row height in lines of text, for the interface size setting (1.0 is Normal).
+    virtual float rowLines(float uiScale) const {
+        (void)uiScale;
+        return 2.3f;
+    }
     // Blocking native keyboard. Nothing means unsupported; an empty inner value means cancelled.
     virtual std::optional<std::optional<std::string>> nativeTextInput(const TextRequest&) { return std::nullopt; }
     virtual std::string language() const { return "en"; }

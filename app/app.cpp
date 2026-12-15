@@ -89,7 +89,6 @@ App::App(System& system, bool consoleGlyphs)
     std::error_code ignored;
     std::filesystem::create_directories(editors_.libraryDir(), ignored);
     editors_.setCaching(true);
-    ui::setRowLines(system.rowLines());
     static_cast<st::CurlHttpClient&>(*http_).setLogger([this](const std::string& line) { log("net", line); });
     applyLanguage();
     applySaveFolders();
@@ -509,6 +508,7 @@ void App::frame() {
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     scale_ = std::max(system_.minimumScale(), display.y / 720.0f) * settings_.uiScale;
     if (scale_ != appliedScale_) applyStyle();
+    ui::setRowLines(system_.rowLines(settings_.uiScale));
 
     if (task_ && task_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         auto finish = task_->result.get();
@@ -618,7 +618,7 @@ void App::drawFooter(ImDrawList* draw, ImVec2 origin, float width, float height)
                      ImGui::GetFontSize() * 1.75f;
         return total;
     };
-    for (const char* button : {"ZR", "ZL", "-", "X", "L/R", "L", "R"}) {
+    for (const char* button : {"ZR", "ZL", "X", "+", "-", "L/R", "L", "R"}) {
         if (hintsWidth() <= width) break;
         std::erase_if(hints, [&](const Hint& hint) { return hint.button == button; });
     }
