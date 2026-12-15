@@ -1,3 +1,4 @@
+#include "savetinker/file_util.hpp"
 #include "savetinker/settings.hpp"
 
 #include <algorithm>
@@ -104,21 +105,8 @@ bool saveSettings(const std::filesystem::path& path, const Settings& settings) {
         {"save_folders", settings.saveFolders},
         {"save_locations", locations},
     };
-    std::error_code error;
-    std::filesystem::create_directories(path.parent_path(), error);
-    const auto temporary = path.string() + ".tmp";
-    {
-        std::ofstream stream(temporary, std::ios::trunc);
-        stream << root.dump(2);
-        stream.close();
-        if (!stream) {
-            std::filesystem::remove(temporary, error);
-            return false;
-        }
-    }
-    std::filesystem::rename(temporary, path, error);
-    if (error) std::filesystem::remove(temporary, error);
-    return !error;
+    const std::string text = root.dump(2);
+    return writeFileReplacing(path, std::span(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
 }
 
 }

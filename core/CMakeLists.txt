@@ -29,6 +29,7 @@ add_library(savetinker_core STATIC
     src/lua_util_api.cpp
     src/manifest.cpp
     src/network.cpp
+    src/file_util.cpp
     src/platform.cpp
     src/qr.cpp
     src/repository.cpp

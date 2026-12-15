@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "savetinker/checksum.hpp"
+#include "savetinker/file_util.hpp"
 #include "savetinker/editor_store.hpp"
 #include "savetinker/version.hpp"
 
@@ -45,12 +46,7 @@ void writeBinaryFile(const fs::path& path, ByteView data) {
             if (same) return;
         }
     }
-    fs::create_directories(path.parent_path());
-    std::FILE* file = std::fopen(path.string().c_str(), "wb");
-    if (!file) throw std::runtime_error("cannot write " + path.string());
-    std::setvbuf(file, nullptr, _IOFBF, std::max<std::size_t>(data.size(), 4096));
-    const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
-    if (std::fclose(file) != 0 || !written) throw std::runtime_error("cannot write " + path.string());
+    if (!writeFileReplacing(path, data)) throw std::runtime_error("cannot write " + path.string());
 }
 
 std::string stringField(const nlohmann::json& object, const char* key) {

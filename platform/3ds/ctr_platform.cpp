@@ -1,3 +1,4 @@
+#include "savetinker/file_util.hpp"
 #include "ctr_platform.hpp"
 
 #include <3ds.h>
@@ -343,17 +344,8 @@ namespace {
 constexpr char kDetailsMagic[4] = {'S', 'T', 'D', '1'};
 constexpr char kSavesMagic[4] = {'S', 'T', 'S', '1'};
 
-// One write: a stream wrote the SD card in small pieces and was slow there.
 void writeWhole(const std::filesystem::path& path, const std::vector<char>& data) {
-    std::error_code ignored;
-    std::filesystem::create_directories(path.parent_path(), ignored);
-    const auto temporary = std::filesystem::path(path).concat(".tmp");
-    std::FILE* file = std::fopen(temporary.string().c_str(), "wb");
-    if (!file) return;
-    std::setvbuf(file, nullptr, _IOFBF, std::max<std::size_t>(data.size(), 4096));
-    const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
-    if (std::fclose(file) != 0 || !written) return;
-    std::filesystem::rename(temporary, path, ignored);
+    writeFileReplacing(path, std::span(reinterpret_cast<const std::uint8_t*>(data.data()), data.size()));
 }
 
 template <typename T>

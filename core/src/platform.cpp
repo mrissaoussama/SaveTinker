@@ -1,3 +1,4 @@
+#include "savetinker/file_util.hpp"
 #include "savetinker/platform.hpp"
 
 #include "savetinker/checksum.hpp"
@@ -156,7 +157,7 @@ void DirectorySaveMount::writeAtomic(const fs::path& target, const std::string& 
         fs::remove(temporary, error);
         throw std::runtime_error("cannot write " + path + " (is the disk full?)");
     }
-    fs::rename(temporary, target, error);
+    replaceFile(temporary, target, error);
     if (error) {
         std::error_code ignored;
         fs::remove(temporary, ignored);

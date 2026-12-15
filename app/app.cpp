@@ -1,3 +1,4 @@
+#include "savetinker/file_util.hpp"
 #include "app.hpp"
 
 #include "i18n.hpp"
@@ -269,7 +270,7 @@ void App::log(const std::string& source, const std::string& text) {
     if (std::filesystem::exists(path, error) && std::filesystem::file_size(path, error) > (512u << 10)) {
         auto old = path;
         old.replace_extension(".old.log");
-        std::filesystem::rename(path, old, error);
+        st::replaceFile(path, old, error);
     }
     std::ofstream stream(path, std::ios::app);
     if (!stream) return;

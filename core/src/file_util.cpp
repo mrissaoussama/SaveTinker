@@ -1,0 +1,53 @@
+#include "savetinker/file_util.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace st {
+
+namespace fs = std::filesystem;
+
+void replaceFile(const fs::path& from, const fs::path& to, std::error_code& error) {
+    // A folder in the way stays; some rename implementations would replace it.
+    if (fs::exists(to, error) && !fs::is_regular_file(to, error)) {
+        error = std::make_error_code(std::errc::is_a_directory);
+        return;
+    }
+    fs::rename(from, to, error);
+    // Only ever moves a file aside, never a folder in the way.
+    if (!error || !fs::is_regular_file(to)) return;
+    fs::path aside = to;
+    aside += ".old";
+    std::error_code ignored;
+    fs::remove(aside, ignored);
+    fs::rename(to, aside, error);
+    if (error) return;
+    fs::rename(from, to, error);
+    if (error) {
+        fs::rename(aside, to, ignored);
+        return;
+    }
+    fs::remove(aside, ignored);
+}
+
+bool writeFileReplacing(const fs::path& path, std::span<const std::uint8_t> data) {
+    std::error_code error;
+    fs::create_directories(path.parent_path(), error);
+    fs::path temporary = path;
+    temporary += ".tmp";
+    std::FILE* file = std::fopen(temporary.string().c_str(), "wb");
+    if (!file) return false;
+    std::setvbuf(file, nullptr, _IOFBF, std::max<std::size_t>(data.size(), 4096));
+    const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
+    if (std::fclose(file) != 0 || !written) {
+        fs::remove(temporary, error);
+        return false;
+    }
+    replaceFile(temporary, path, error);
+    if (!error) return true;
+    std::error_code ignored;
+    fs::remove(temporary, ignored);
+    return false;
+}
+
+}

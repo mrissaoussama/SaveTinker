@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 3DS: settings are saved (renaming over the old file failed there, so changes were lost on restart), and
+  saving no longer stalls the screen. The log rotates again.
 - 3DS: start-up reuses which games have saves; Reload (X) checks them all again. Game cards are always checked.
 - 3DS: Normal text is about 10 px; the bottom screen buttons keep their size.
 - A new interface size applies after a short pause, not on every step.
