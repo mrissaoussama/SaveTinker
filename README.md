@@ -32,7 +32,7 @@ through a game: hold R while the game starts.
 | Console | File | Copy to |
 |---|---|---|
 | Switch | `SaveTinker.nro` | `/switch/SaveTinker/SaveTinker.nro` |
-| Switch 2 | `SaveTinker-switch2.nro` | `/switch/SaveTinker/SaveTinker.nro` (rename it) |
+| Switch 2 | `SaveTinker-switch2.nro` | `/switch/SaveTinker/SaveTinker.nro` |
 | 3DS | `SaveTinker.3dsx` | `/3ds/SaveTinker/SaveTinker.3dsx` |
 | Windows | `SaveTinker-windows.zip` | Any folder; run `SaveTinker.exe` |
 
