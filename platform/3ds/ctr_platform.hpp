@@ -47,10 +47,20 @@ private:
     std::map<std::string, InstalledTitle> installed_;
     std::vector<SaveInfo> scannedSaves_;
     bool scanFresh_ = false;
+public:
+    void requestFullScan() override { fullScan_ = true; }
+private:
     std::map<std::pair<std::uint64_t, std::uint16_t>, Bytes> detailsCache_;
     bool detailsLoaded_ = false;
     bool detailsChanged_ = false;
     std::set<std::pair<std::uint64_t, std::uint16_t>> detailsUsed_;
+    // Which titles have a save and which extra data, from the last scan: opening two archives for each of a few
+    // hundred titles took most of the start-up time. Bit 0: save, bit 1: extra data.
+    std::map<std::uint64_t, std::uint8_t> savesCache_;
+    bool savesLoaded_ = false;
+    bool fullScan_ = false;
+    void loadSavesCache();
+    void storeSavesCache();
     std::optional<DsCard::Info> dsCard_;
     bool amReady_ = false;
     bool cfgReady_ = false;

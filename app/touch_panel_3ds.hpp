@@ -59,7 +59,8 @@ inline void draw(ImDrawList& list, u32 held) {
     list.PushTexture(ImGui::GetIO().Fonts->TexRef);
     const ImGuiStyle& style = ImGui::GetStyle();
     ImFont* font = ImGui::GetFont();
-    const float size = ImGui::GetFontSize();
+    // Fixed: the buttons are sized for fingers, not by the interface size setting.
+    constexpr float size = 12.0f;
     for (const auto& button : buttons()) {
         const ImVec2 min{button.x, button.y}, max{button.x + button.w, button.y + button.h};
         const ImVec4 color = style.Colors[(held & button.key) ? ImGuiCol_ButtonActive : ImGuiCol_Button];

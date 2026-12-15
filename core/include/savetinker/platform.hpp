@@ -121,6 +121,8 @@ public:
     // Reports how far titles() and saves() got (done, total), from the thread that scans. Empty to stop.
     using ScanProgress = std::function<void(std::size_t done, std::size_t total)>;
     virtual void setScanProgress(ScanProgress progress) { scanProgress_ = std::move(progress); }
+    // The next titles() checks every title for saves again, not only the ones it has not seen before.
+    virtual void requestFullScan() {}
 
 protected:
     void reportScan(std::size_t done, std::size_t total) const {

@@ -510,8 +510,17 @@ void App::frame() {
     // ImGui closes popups on B inside NewFrame, so use last frame's popup state to avoid also leaving the screen.
     popupWasOpen_ = popupOpenAtEnd_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    scale_ = std::max(system_.minimumScale(), display.y / 720.0f) * settings_.uiScale;
-    if (scale_ != appliedScale_) applyStyle();
+    // A new size means new glyphs to draw, slow on 3DS: wait until the setting stops changing.
+    const float wanted = std::max(system_.minimumScale(), display.y / 720.0f) * settings_.uiScale;
+    if (wanted != pendingScale_) {
+        pendingScale_ = wanted;
+        pendingSince_ = std::chrono::steady_clock::now();
+    }
+    if (pendingScale_ != appliedScale_ &&
+        (appliedScale_ == 0.0f || std::chrono::steady_clock::now() - pendingSince_ > std::chrono::milliseconds(400))) {
+        scale_ = pendingScale_;
+        applyStyle();
+    }
     ui::setRowLines(system_.rowLines(settings_.uiScale));
 
     if (task_ && task_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {

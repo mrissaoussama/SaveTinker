@@ -244,6 +244,8 @@ private:
 
     void drawGames(App& app) {
         if (!app.modalOpen() && ui::pressed(ui::Button::X)) {
+            // Start-up reuses the list of which games have saves; Reload checks them all again.
+            app.platform().requestFullScan();
             app.reloadTitles();
             app.toast(tr("Game list reloaded"));
         }

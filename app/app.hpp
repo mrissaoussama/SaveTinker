@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <atomic>
 #include <filesystem>
 #include <functional>
@@ -171,6 +172,8 @@ private:
     bool popupOpenAtEnd_ = false;
     float scale_ = 1.0f;
     float appliedScale_ = 0.0f;
+    float pendingScale_ = 0.0f;
+    std::chrono::steady_clock::time_point pendingSince_;
     ImVec2 footerLeft_{};
     float footerRoom_ = 0.0f;
     std::unique_ptr<st::Platform> platform_;

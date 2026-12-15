@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- 3DS: start-up reuses which games have saves; Reload (X) checks them all again. Game cards are always checked.
+- 3DS: Normal text is about 10 px; the bottom screen buttons keep their size.
+- A new interface size applies after a short pause, not on every step.
+
 ## 0.3.0
 
 - Interface size now changes text size too (it only changed spacing before). New sizes: Tiny and Huge.

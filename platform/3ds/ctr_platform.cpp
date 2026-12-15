@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <format>
 #include <iterator>
 #include <fstream>
@@ -340,6 +341,51 @@ std::vector<CtrPlatform::InstalledTitle> CtrPlatform::scan() {
 
 namespace {
 constexpr char kDetailsMagic[4] = {'S', 'T', 'D', '1'};
+constexpr char kSavesMagic[4] = {'S', 'T', 'S', '1'};
+
+// One write: a stream wrote the SD card in small pieces and was slow there.
+void writeWhole(const std::filesystem::path& path, const std::vector<char>& data) {
+    std::error_code ignored;
+    std::filesystem::create_directories(path.parent_path(), ignored);
+    const auto temporary = std::filesystem::path(path).concat(".tmp");
+    std::FILE* file = std::fopen(temporary.string().c_str(), "wb");
+    if (!file) return;
+    std::setvbuf(file, nullptr, _IOFBF, std::max<std::size_t>(data.size(), 4096));
+    const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
+    if (std::fclose(file) != 0 || !written) return;
+    std::filesystem::rename(temporary, path, ignored);
+}
+
+template <typename T>
+void put(std::vector<char>& out, const T& value) {
+    const auto* bytes = reinterpret_cast<const char*>(&value);
+    out.insert(out.end(), bytes, bytes + sizeof(T));
+}
+}
+
+void CtrPlatform::loadSavesCache() {
+    if (savesLoaded_) return;
+    savesLoaded_ = true;
+    std::ifstream in(dataRoot() / "cache" / "saves.bin", std::ios::binary);
+    char magic[4] = {};
+    std::uint32_t count = 0;
+    if (!in.read(magic, 4) || !std::equal(magic, magic + 4, kSavesMagic) || !in.read(reinterpret_cast<char*>(&count), 4)) return;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        std::uint64_t id = 0;
+        std::uint8_t mask = 0;
+        if (!in.read(reinterpret_cast<char*>(&id), 8) || !in.read(reinterpret_cast<char*>(&mask), 1)) break;
+        savesCache_[id] = mask;
+    }
+}
+
+void CtrPlatform::storeSavesCache() {
+    std::vector<char> out(kSavesMagic, kSavesMagic + 4);
+    put(out, static_cast<std::uint32_t>(savesCache_.size()));
+    for (const auto& [id, mask] : savesCache_) {
+        put(out, id);
+        put(out, mask);
+    }
+    writeWhole(dataRoot() / "cache" / "saves.bin", out);
 }
 
 Bytes CtrPlatform::details(const InstalledTitle& title) {
@@ -381,26 +427,15 @@ void CtrPlatform::saveDetailsCache() {
     detailsUsed_.clear();
     if (!detailsChanged_ && unused == 0) return;
     detailsChanged_ = false;
-    const auto cachePath = dataRoot() / "cache" / "titles.bin";
-    std::error_code ignored;
-    std::filesystem::create_directories(cachePath.parent_path(), ignored);
-    const auto temporary = std::filesystem::path(cachePath).concat(".tmp");
-    {
-        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        if (!out) return;
-        const auto count = static_cast<std::uint32_t>(detailsCache_.size());
-        out.write(kDetailsMagic, 4);
-        out.write(reinterpret_cast<const char*>(&count), 4);
-        for (const auto& [key, data] : detailsCache_) {
-            const auto size = static_cast<std::uint32_t>(data.size());
-            out.write(reinterpret_cast<const char*>(&key.first), 8);
-            out.write(reinterpret_cast<const char*>(&key.second), 2);
-            out.write(reinterpret_cast<const char*>(&size), 4);
-            out.write(reinterpret_cast<const char*>(data.data()), size);
-        }
-        if (!out) return;
+    std::vector<char> out(kDetailsMagic, kDetailsMagic + 4);
+    put(out, static_cast<std::uint32_t>(detailsCache_.size()));
+    for (const auto& [key, data] : detailsCache_) {
+        put(out, key.first);
+        put(out, key.second);
+        put(out, static_cast<std::uint32_t>(data.size()));
+        out.insert(out.end(), data.begin(), data.end());
     }
-    std::filesystem::rename(temporary, cachePath, ignored);
+    writeWhole(dataRoot() / "cache" / "titles.bin", out);
 }
 
 const CtrPlatform::InstalledTitle* CtrPlatform::find(const std::string& titleId) {
@@ -452,10 +487,24 @@ std::vector<TitleInfo> CtrPlatform::titles() {
     const auto titles = scan();
     FS_Archive twl = 0;
     if (R_FAILED(FSUSER_OpenArchive(&twl, ARCHIVE_NAND_TWL_FS, fsMakePath(PATH_EMPTY, "")))) twl = 0;
+    loadSavesCache();
+    const bool full = std::exchange(fullScan_, false) || savesCache_.empty();
+    std::map<std::uint64_t, std::uint8_t> seen;
     std::size_t done = 0;
     for (const auto& title : titles) {
         reportScan(done++, titles.size());
-        auto found = titleSaves(title.id, title.mediaType, title.dsiWare, twl);
+        std::vector<SaveInfo> found;
+        // Game cards change; probe them every time.
+        const auto cached = savesCache_.find(title.id);
+        if (!full && cached != savesCache_.end() && title.mediaType != MEDIATYPE_GAME_CARD) {
+            if (cached->second & 1) found.push_back({formatTitleId(title.id), SaveKind::Device});
+            if (cached->second & 2) found.push_back({formatTitleId(title.id), SaveKind::ExtData});
+        } else {
+            found = titleSaves(title.id, title.mediaType, title.dsiWare, twl);
+        }
+        std::uint8_t mask = 0;
+        for (const auto& save : found) mask |= save.kind == SaveKind::ExtData ? 2 : 1;
+        seen[title.id] = mask;
         if (found.empty()) continue;
         std::ranges::move(found, std::back_inserter(scannedSaves_));
         TitleInfo info;
@@ -476,6 +525,10 @@ std::vector<TitleInfo> CtrPlatform::titles() {
         result.push_back(std::move(info));
     }
     reportScan(titles.size(), titles.size());
+    if (seen != savesCache_) {
+        savesCache_ = std::move(seen);
+        storeSavesCache();
+    }
     scanFresh_ = true;
     if (twl) FSUSER_CloseArchive(twl);
     saveDetailsCache();
