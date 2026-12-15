@@ -161,6 +161,12 @@ void EditorStore::setCaching(bool on) {
 void EditorStore::invalidate() const {
     const std::lock_guard lock(cache_->mutex);
     cache_->valid = false;
+    ++cache_->revision;
+}
+
+std::uint64_t EditorStore::revision() const {
+    const std::lock_guard lock(cache_->mutex);
+    return cache_->revision;
 }
 
 std::vector<InstalledEditorInfo> EditorStore::list(std::vector<BrokenEditor>* broken) const {

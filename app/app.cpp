@@ -197,6 +197,7 @@ void App::startTitleReload() {
         auto scan = scanTitles(*platform_, hideSystemSaves);
         return [scan = std::move(scan)](App& app) mutable {
             app.titles_ = std::move(scan.titles);
+            ++app.titlesRevision_;
             app.userNames_ = std::move(scan.userNames);
         };
     });
@@ -368,11 +369,18 @@ bool App::modalOpen() const {
 
 void App::refreshRepos(bool notify) {
     auto repos = settings_.repos;
-    runTask(tr("Refreshing repositories"), [this, repos, notify](Progress&) -> std::function<void(App&)> {
+    const auto queued = std::chrono::steady_clock::now();
+    runTask(tr("Refreshing repositories"), [this, repos, notify, queued](Progress&) -> std::function<void(App&)> {
+        const auto started = std::chrono::steady_clock::now();
         st::RepoCatalog fresh;
         auto statuses = repoManager_.refresh(repos, fresh);
-        return [fresh = std::move(fresh), statuses = std::move(statuses), notify](App& app) mutable {
+        const auto worked = std::chrono::steady_clock::now();
+        return [fresh = std::move(fresh), statuses = std::move(statuses), notify, queued, started, worked](App& app) mutable {
+            const auto seconds = [](auto from, auto to) { return std::chrono::duration<double>(to - from).count(); };
+            app.log("repo", std::format("refresh: waited {:.2f}s, worked {:.2f}s, done after {:.2f}s", seconds(queued, started),
+                                        seconds(started, worked), seconds(queued, std::chrono::steady_clock::now())));
             app.catalog_ = std::move(fresh);
+            ++app.catalogRevision_;
             app.repoStatuses_ = std::move(statuses);
             const auto failed = std::ranges::count_if(app.repoStatuses_, [](const st::RepoStatus& s) { return !s.error.empty(); });
             std::size_t skipped = 0;

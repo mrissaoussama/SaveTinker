@@ -54,6 +54,10 @@ std::expected<HttpResponse, std::string> CurlHttpClient::get(const std::string& 
     CURL* handle = static_cast<CURL*>(handle_);
     // Clears the options of the last request; open connections and TLS sessions stay.
     curl_easy_reset(handle);
+#ifdef __3DS__
+    // No IPv6 on 3DS; asking for it only adds a DNS round trip.
+    curl_easy_setopt(handle, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+#endif
 
     Transfer transfer{{}, maxBytes, false, &progress};
     char errorText[CURL_ERROR_SIZE] = {};

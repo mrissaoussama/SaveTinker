@@ -62,6 +62,8 @@ public:
     void setCaching(bool on);
     // Call after editor folders changed behind the store's back (FTP, a copy by hand).
     void invalidate() const;
+    // Changes whenever list() may return something new.
+    std::uint64_t revision() const;
 
     const std::filesystem::path& root() const { return root_; }
     std::filesystem::path libraryDir() const { return root_ / "_lib"; }
@@ -90,6 +92,7 @@ private:
         std::mutex mutex;
         bool on = false;
         bool valid = false;
+        std::uint64_t revision = 0;
         std::vector<InstalledEditorInfo> editors;
         std::vector<BrokenEditor> broken;
     };

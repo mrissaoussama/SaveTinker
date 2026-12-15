@@ -74,6 +74,8 @@ public:
     st::Platform& platform() { return *platform_; }
     st::Settings& settings() { return settings_; }
     FtpService& ftp() { return *ftp_; }
+    // Changes when the game list, installed editors or repositories change; screens key their caches on it.
+    std::uint64_t listRevision() const { return titlesRevision_ * 1000003 + catalogRevision_ * 1009 + editors_.revision(); }
     const st::Settings& settings() const { return settings_; }
     void saveSettings();
     st::EditorStore& editors() { return editors_; }
@@ -179,6 +181,8 @@ private:
     std::unique_ptr<st::HttpClient> http_;
     std::unique_ptr<FtpService> ftp_;
     bool ftpStartPending_ = false;
+    std::uint64_t titlesRevision_ = 0;
+    std::uint64_t catalogRevision_ = 0;
     st::RepoManager repoManager_;
     st::RepoCatalog catalog_;
     std::vector<st::RepoStatus> repoStatuses_;
