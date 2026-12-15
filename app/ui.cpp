@@ -58,6 +58,10 @@ void focusNextRow() {
     focusQueued = true;
 }
 
+bool adjustableFocused() {
+    return adjustableBefore != 0;
+}
+
 void cancelFocusRequest() {
     focusQueued = false;
     focusRequested = false;
@@ -109,6 +113,9 @@ void dragScroll() {
 void wrapNavigation() {
     ImGuiContext& g = *GImGui;
     ImGuiWindow* window = ImGui::GetCurrentWindow();
+    // A NavFlattened child (the main screen's tab list) holds the focus but navigates as part of this window:
+    // wrap it, since ImGui ignores a wrap request for a window that is not the nav window.
+    if (g.NavWindow && g.NavWindow != window && g.NavWindow->RootWindowForNav == window->RootWindowForNav) window = g.NavWindow;
     // Up/down with no row left that way: scroll toward any text still hidden past the first or last row
     // (the stick does this on its own), and only wrap around once the window is at its edge.
     const bool vertical = g.NavMoveDir == ImGuiDir_Up || g.NavMoveDir == ImGuiDir_Down;
@@ -135,8 +142,29 @@ void beginFrame() {
     adjustableNow = 0;
 }
 
+namespace {
+float rowLines = 2.3f;
+}
+
+void setRowLines(float lines) {
+    rowLines = lines;
+}
+
 float rowHeight() {
-    return ImGui::GetFontSize() * 2.3f;
+    return ImGui::GetFontSize() * rowLines;
+}
+
+void claimFocus(ImGuiID itemId) {
+    const bool restoring = restoreTarget && itemId == restoreTarget;
+    // A dialog opened on top keeps the focus; rows behind it take theirs once it closes.
+    ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
+    const bool behindModal = modal && ImGui::GetCurrentWindow()->RootWindow != modal;
+    if (!behindModal && (restoring || (focusRequested && !focusHeld && !restoreTarget))) {
+        ImGui::SetKeyboardFocusHere();
+        ImGui::SetNavCursorVisible(true);
+        focusRequested = false;
+        restoreTarget = 0;
+    }
 }
 
 RowResult row(const char* id, const std::string& label, const std::string& value, ImU32 valueColor, bool selected, float height) {
@@ -149,16 +177,7 @@ RowResult row(const char* id, const std::string& label, const std::string& value
     ImGui::PushStyleColor(ImGuiCol_Header, color::AccentDim);
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color::PanelHover);
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, color::AccentDim);
-    const bool restoring = restoreTarget && ImGui::GetID("##row") == restoreTarget;
-    // A dialog opened on top keeps the focus; rows behind it take theirs once it closes.
-    ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
-    const bool behindModal = modal && ImGui::GetCurrentWindow()->RootWindow != modal;
-    if (!behindModal && (restoring || (focusRequested && !focusHeld && !restoreTarget))) {
-        ImGui::SetKeyboardFocusHere();
-        ImGui::SetNavCursorVisible(true);
-        focusRequested = false;
-        restoreTarget = 0;
-    }
+    claimFocus(ImGui::GetID("##row"));
     result.activated = ImGui::Selectable("##row", selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(width, rowH)) && !wasDragged();
     ImGui::PopStyleColor(3);
     result.id = ImGui::GetItemID();

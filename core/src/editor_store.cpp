@@ -152,7 +152,30 @@ std::expected<EditorPackage, std::string> openPackage(ByteView zip, const Packag
 
 EditorStore::EditorStore(fs::path root) : root_(std::move(root)) {}
 
+void EditorStore::setCaching(bool on) {
+    const std::lock_guard lock(cache_->mutex);
+    cache_->on = on;
+    cache_->valid = false;
+}
+
+void EditorStore::invalidate() const {
+    const std::lock_guard lock(cache_->mutex);
+    cache_->valid = false;
+}
+
 std::vector<InstalledEditorInfo> EditorStore::list(std::vector<BrokenEditor>* broken) const {
+    const std::lock_guard lock(cache_->mutex);
+    if (!cache_->on) return scan(broken);
+    if (!cache_->valid) {
+        cache_->broken.clear();
+        cache_->editors = scan(&cache_->broken);
+        cache_->valid = true;
+    }
+    if (broken) broken->insert(broken->end(), cache_->broken.begin(), cache_->broken.end());
+    return cache_->editors;
+}
+
+std::vector<InstalledEditorInfo> EditorStore::scan(std::vector<BrokenEditor>* broken) const {
     std::vector<InstalledEditorInfo> editors;
     std::error_code error;
     if (!fs::is_directory(root_, error)) return editors;
@@ -246,8 +269,10 @@ std::expected<InstalledEditorInfo, std::string> EditorStore::install(const Edito
         fs::remove_all(previous, ignored);
     } catch (const std::exception& error) {
         fs::remove_all(staging, ignored);
+        invalidate();
         return std::unexpected(std::string("install failed: ") + error.what());
     }
+    invalidate();
     auto installed = find(id);
     if (!installed) return std::unexpected("installed editor could not be read back");
     return *installed;
@@ -258,6 +283,7 @@ std::expected<void, std::string> EditorStore::remove(std::string_view id) {
     if (!editor) return std::unexpected("editor not installed");
     std::error_code error;
     fs::remove_all(editor->directory, error);
+    invalidate();
     if (error) return std::unexpected("cannot remove: " + error.message());
     return {};
 }

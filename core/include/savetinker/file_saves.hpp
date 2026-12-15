@@ -73,6 +73,7 @@ public:
     void afterRestore(const SaveInfo& save) override {
         if (save.kind != SaveKind::File) inner_->afterRestore(save);
     }
+    void setScanProgress(ScanProgress progress) override { inner_->setScanProgress(std::move(progress)); }
 
 private:
     struct Found {

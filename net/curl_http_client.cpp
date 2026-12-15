@@ -2,6 +2,8 @@
 
 #include <curl/curl.h>
 
+#include <format>
+
 namespace st {
 
 namespace {
@@ -39,14 +41,19 @@ CurlHttpClient::CurlHttpClient(std::string userAgent, std::string caBundle)
 }
 
 CurlHttpClient::~CurlHttpClient() {
+    if (handle_) curl_easy_cleanup(static_cast<CURL*>(handle_));
     curl_global_cleanup();
 }
 
 std::expected<HttpResponse, std::string> CurlHttpClient::get(const std::string& url, std::uint64_t maxBytes,
                                                               const ProgressCallback& progress) {
     if (!isHttpsUrl(url)) return std::unexpected("only https:// links are allowed: " + url);
-    CURL* handle = curl_easy_init();
-    if (!handle) return std::unexpected("cannot start a download");
+    const std::lock_guard lock(mutex_);
+    if (!handle_) handle_ = curl_easy_init();
+    if (!handle_) return std::unexpected("cannot start a download");
+    CURL* handle = static_cast<CURL*>(handle_);
+    // Clears the options of the last request; open connections and TLS sessions stay.
+    curl_easy_reset(handle);
 
     Transfer transfer{{}, maxBytes, false, &progress};
     char errorText[CURL_ERROR_SIZE] = {};
@@ -78,7 +85,17 @@ std::expected<HttpResponse, std::string> CurlHttpClient::get(const std::string& 
 
     const CURLcode code = curl_easy_perform(handle);
     curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &transfer.response.status);
-    curl_easy_cleanup(handle);
+    if (logger_) {
+        curl_off_t connect = 0, tls = 0, total = 0;
+        long connections = 0;
+        curl_easy_getinfo(handle, CURLINFO_CONNECT_TIME_T, &connect);
+        curl_easy_getinfo(handle, CURLINFO_APPCONNECT_TIME_T, &tls);
+        curl_easy_getinfo(handle, CURLINFO_TOTAL_TIME_T, &total);
+        curl_easy_getinfo(handle, CURLINFO_NUM_CONNECTS, &connections);
+        logger_(std::format("GET {} -> {} in {:.2f}s (connect {:.2f}s, tls {:.2f}s, {}, {} bytes)", url, transfer.response.status,
+                            static_cast<double>(total) / 1e6, static_cast<double>(connect) / 1e6, static_cast<double>(tls) / 1e6,
+                            connections ? "new connection" : "reused connection", transfer.response.body.size()));
+    }
 
     if (transfer.tooLarge) return std::unexpected("download is larger than allowed");
     if (code != CURLE_OK) return std::unexpected(errorText[0] ? std::string(errorText) : std::string(curl_easy_strerror(code)));

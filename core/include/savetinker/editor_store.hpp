@@ -2,6 +2,8 @@
 
 #include <expected>
 #include <filesystem>
+#include <mutex>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -55,6 +57,12 @@ class EditorStore {
 public:
     explicit EditorStore(std::filesystem::path root);
 
+    // Keeps list() in memory until install, remove or invalidate(): the app asks for it every frame, and on a
+    // 3DS SD card reading each manifest takes long enough to slow scrolling. Off by default.
+    void setCaching(bool on);
+    // Call after editor folders changed behind the store's back (FTP, a copy by hand).
+    void invalidate() const;
+
     const std::filesystem::path& root() const { return root_; }
     std::filesystem::path libraryDir() const { return root_ / "_lib"; }
 
@@ -76,7 +84,18 @@ public:
     std::vector<std::string> dependents(std::string_view id) const;
 
 private:
+    std::vector<InstalledEditorInfo> scan(std::vector<BrokenEditor>* broken) const;
+
+    struct Cache {
+        std::mutex mutex;
+        bool on = false;
+        bool valid = false;
+        std::vector<InstalledEditorInfo> editors;
+        std::vector<BrokenEditor> broken;
+    };
+
     std::filesystem::path root_;
+    std::unique_ptr<Cache> cache_ = std::make_unique<Cache>();
 };
 
 }

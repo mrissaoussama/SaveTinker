@@ -203,6 +203,20 @@ TEST_CASE("labels load from data files with a language fallback") {
     CHECK(f.node("Other").display == "Three");
 }
 
+TEST_CASE("labels and st.map keyed 1..n keep their keys as values") {
+    Fixture f(R"(
+        function build(ui, save)
+            local file = save:file("save.dat")
+            ui:dropdown{ label = "L", bind = file:field(0, "u8"), options = st.labels("labels/items.json") }
+            ui:dropdown{ label = "M", bind = file:field(0, "u8"), options = st.map{ "one", "two" } }
+        end
+    )", {{"labels/items.json", R"({"1": "Potion", "2": "Ether"})"}});
+    REQUIRE(f.node("L").options.size() == 2u);
+    CHECK(f.node("L").options[0].value == UiValue(std::int64_t{1}));
+    CHECK(f.node("L").options[1].label == "Ether");
+    CHECK(f.node("M").options[1].value == UiValue(std::int64_t{2}));
+}
+
 TEST_CASE("multiselect edits individual bits") {
     Fixture f(R"(
         function build(ui, save)

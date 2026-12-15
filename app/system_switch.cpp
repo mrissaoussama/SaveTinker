@@ -120,13 +120,14 @@ public:
 
     std::filesystem::path appPath() const override { return appPath_; }
     bool hasTouchKeyboard() const override { return true; }
+    std::filesystem::path sdCardRoot() const override { return "sdmc:/"; }
 
     std::vector<std::string> defaultSaveFolders() const override {
         return {"sdmc:/roms/gba", "sdmc:/roms/nds", "sdmc:/mGBA", "sdmc:/retroarch/saves"};
     }
 
     std::string environmentWarning() const override {
-        return appletMode_ ? "Album mode: limited memory" : "";
+        return appletMode_ ? "Album mode" : "";
     }
 
     bool limitedMemory() const override { return appletMode_; }

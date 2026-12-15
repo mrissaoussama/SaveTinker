@@ -29,6 +29,15 @@ function st.game.version_is(pattern)
     return st.version_matches(pattern, st.game.version)
 end
 
+local mapMeta = { __st_map = true }
+
+-- Marks a table as a value -> label map, so option lists read its keys as values even when they are 1..n.
+function st.map(t)
+    local meta = getmetatable(t)
+    if meta == nil then setmetatable(t, mapMeta) elseif meta ~= mapMeta then meta.__st_map = true end
+    return t
+end
+
 -- Map of id -> text from a JSON object, with a per-language override in <dir>/<lang>/<file>.
 function st.labels(path)
     local dir, file = path:match("^(.*)/([^/]+)$")
@@ -38,11 +47,10 @@ function st.labels(path)
     for key, value in pairs(raw) do
         labels[math.tointeger(tonumber(key)) or key] = value
     end
-    return labels
+    return st.map(labels)
 end
 
--- Turns a map of value -> label into {{value =, label =}, ...} sorted by value. Widgets read a map
--- keyed 1..n as a plain list numbered from 0; this form keeps the real values.
+-- Turns a map of value -> label into {{value =, label =}, ...} sorted by value.
 function st.options(map)
     local list = {}
     for value, label in pairs(map) do list[#list + 1] = { value = value, label = tostring(label) } end

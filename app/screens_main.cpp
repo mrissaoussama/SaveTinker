@@ -169,6 +169,8 @@ private:
         float x = start.x;
         const float pad = ImGui::GetFontSize() * 0.9f;
         const float height = ImGui::GetFontSize() * 1.9f;
+        // L/R switch tabs; as nav targets, Up from the first row would land on an unmarked tab instead of wrapping.
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
         for (int i = 0; i < 4; ++i) {
             const bool selected = static_cast<int>(tab_) == i;
             const float width = ImGui::CalcTextSize(trc(kTabNames[i])).x + pad * 2;
@@ -184,6 +186,7 @@ private:
                           selected ? ui::color::Text : ui::color::TextDim, trc(kTabNames[i]));
             x += width;
         }
+        ImGui::PopItemFlag();
         ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + height));
         ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 0.4f));
     }
@@ -207,11 +210,6 @@ private:
             ui::emptyState(tr("No saves found"), tr("Add one in Settings > Added saves."));
 #endif
             return;
-        }
-        const auto running = app.platform().runningTitleId();
-        if (running) {
-            const auto* game = running->empty() ? nullptr : app.findTitle(*running);
-            ui::wrappedText(trf("{} is running. Close it first.", game ? game->info.name : tr("A game")), ui::color::Warning);
         }
         const auto installedEditors = app.editors().list();
         std::vector<GameListRow> rows;
@@ -294,6 +292,10 @@ private:
             } else if (loaded) {
                 value = trf("{} editors", source->index.editors.size());
                 if (status != app.repoStatuses().end() && status->fromCache) value += tr(" (offline copy)");
+                if (!source->index.warnings.empty()) {
+                    value += "  " + trf("{} skipped", source->index.warnings.size());
+                    valueColor = ui::color::Warning;
+                }
             } else {
                 value = tr("Not loaded");
             }
@@ -505,6 +507,9 @@ private:
             const std::string label = app.system().acceptsDroppedFiles() ? tr("Add save (or drop here)...") : tr("Add save...");
             if (ui::row("##addlocation", label, "", ui::color::Accent).activated) addLocation(app);
         }
+
+        ui::sectionTitle(tr("FTP"));
+        if (ui::row("##ftp", tr("FTP server"), "", ui::color::Accent).activated) app.push(makeFtpScreen());
 
         ui::sectionTitle(tr("Display"));
         {

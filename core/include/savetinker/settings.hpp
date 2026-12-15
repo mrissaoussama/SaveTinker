@@ -34,6 +34,13 @@ struct Settings {
     // Folders searched for loose save files (GBA, DS). Empty means the platform defaults.
     std::vector<std::string> saveFolders;
     std::vector<SaveLocation> saveLocations;
+    // FTP server: what it shares, its port and an optional password (empty: anyone on the network).
+    bool ftpShareSd = false;
+    bool ftpShareEditors = true;
+    bool ftpShareSaves = true;
+    int ftpPort = 5000;
+    std::string ftpPassword;
+    bool ftpOnStart = false;
 };
 
 // `defaultRepos` fill the repository list when the file has none yet (first start). Once saved, the list is

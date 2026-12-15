@@ -1,6 +1,7 @@
 #include "save_flow.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <map>
 
@@ -21,8 +22,11 @@ std::expected<st::Document, std::string> loadSave(App& app, const st::SaveInfo& 
 
 std::expected<bool, std::string> writeSave(App& app, const SaveTarget& target, const st::Document& document, const std::string& reason,
                                            bool backup, std::size_t keep) {
+    const auto started = std::chrono::steady_clock::now();
+    auto seconds = [&started] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(); };
     auto mount = app.platform().mount(target.save);
     if (!mount) return std::unexpected(mount.error());
+    const double mounted = seconds();
     if (backup) {
         // The backup goes to the SD card / data folder; the save itself may live elsewhere.
         std::uintmax_t needed = 0;
@@ -35,11 +39,14 @@ std::expected<bool, std::string> writeSave(App& app, const SaveTarget& target, c
         if (!record) return std::unexpected(trf("Backup failed, nothing written: {}", record.error()));
         app.backups().prune(target.save.titleId, target.save.slotName(), keep, record->directory);
     }
+    const double backedUp = seconds();
     try {
         st::storeDocument(document, **mount);
     } catch (const std::exception& error) {
         return std::unexpected(trf("Write failed: {}", error.what()));
     }
+    app.log("write", std::format("{}: mount {:.2f}s, backup {:.2f}s, write {:.2f}s", target.save.titleId, mounted,
+                                 backedUp - mounted, seconds() - backedUp));
     return backup;
 }
 
@@ -54,7 +61,7 @@ void writeSaveAsync(App& app, SaveTarget& target, const st::Document& document, 
         }
         return [onDone, backedUp = *written, &targetRef](App& app) {
             if (backedUp) targetRef.backedUp = true;
-            app.reloadTitles();
+            // The game list does not change, and a rescan takes seconds on 3DS.
             app.toast(tr("Save written"));
             if (onDone) onDone(app);
         };
@@ -75,6 +82,7 @@ std::string backupReasonLabel(const st::BackupRecord& record) {
     if (reason == "before restore") return tr("Before restore");
     if (reason == "before import") return tr("Before import");
     if (reason == "before hex edit") return tr("Before hex edit");
+    if (reason == "before ftp") return tr("Before FTP");
     for (const std::string_view prefix : {"before edit: ", "before edit with "})
         if (reason.starts_with(prefix)) return trf("Before edit: {}", reason.substr(prefix.size()));
     return reason;  // older records stored translated text
@@ -86,7 +94,9 @@ bool drawReviewChanges(App& app, const st::Document& document, const std::functi
     const bool closing = static_cast<bool>(onDiscard);
     const char* popupId = closing ? trc("Unsaved changes") : trc("Review changes");
     ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 30, ImGui::GetFontSize() * 20));
+    // On 3DS 30 x 20 lines is more than the screen; keep the buttons on it.
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowSize(ImVec2(std::min(ImGui::GetFontSize() * 30, display.x * 0.94f), std::min(ImGui::GetFontSize() * 20, display.y * 0.9f)));
     if (!ImGui::IsPopupOpen(popupId)) ImGui::OpenPopup(popupId);
     if (ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
         const auto ranges = document.changesSinceLoad();
@@ -95,7 +105,8 @@ bool drawReviewChanges(App& app, const st::Document& document, const std::functi
             perFile[range.file].first += 1;
             perFile[range.file].second += range.length;
         }
-        ImGui::BeginChild("##changes", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.4f));
+        // Flattened so the d-pad walks the list and scrolls it, as in the other screens.
+        ImGui::BeginChild("##changes", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.4f), ImGuiChildFlags_NavFlattened);
         if (closing) ui::wrappedText(tr("Edits not written yet."), ui::color::Warning);
         if (ranges.empty()) {
             ui::dimText(tr("No changes."));
@@ -126,6 +137,7 @@ bool drawReviewChanges(App& app, const st::Document& document, const std::functi
             ImGui::Spacing();
             ui::wrappedText(tr("Automatic backups are off."), ui::color::Warning);
         }
+        ui::wrapNavigation();
         ImGui::EndChild();
 
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();

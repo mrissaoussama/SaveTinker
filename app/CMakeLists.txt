@@ -20,6 +20,8 @@ set(APP_SOURCES
     save_flow.cpp
     screens_editor.cpp
     screens_files.cpp
+    ftp_service.cpp
+    screens_ftp.cpp
     screens_game.cpp
     screens_creator.cpp
     screens_hex.cpp

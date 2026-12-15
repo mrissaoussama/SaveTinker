@@ -11,6 +11,7 @@ or by hand.
 - GBA and DS save files, linked to a ROM with the same name.
 - Undo and redo, search, a review of every change before writing, hex editor.
 - Editor repositories: add one by URL, install and update editors in the app.
+- FTP server: share the SD card, the editors folder and the saves with a PC on the same network.
 
 Editors: [savetinker-editors](https://github.com/mrissaoussama/savetinker-editors). Writing one:
 [docs/editors.md](docs/editors.md), [savetinker-editor-template](https://github.com/mrissaoussama/savetinker-editor-template).
@@ -61,6 +62,21 @@ through a game: hold R while the game starts.
 
 Backups go to `<data folder>/backups`, editors to `<data folder>/editors`. To restore: open the game, pick the
 save, then **Backups**. Only automatic backups are pruned; manual and original backups are kept.
+
+## FTP
+
+**Settings > FTP server** picks what to share (SD card, editors, saves), the port (5000) and an optional password,
+then starts the server. It runs while that screen is open and shows the address to type in an FTP client
+(passive mode, any user name).
+
+| Folder | Holds |
+|---|---|
+| `/sd` | The SD card (Switch and 3DS) |
+| `/editors` | `<data folder>/editors`; put an editor folder here to install it by hand |
+| `/saves/<game>/<save>` | The files inside each save |
+
+With one thing shared it is the root. Saves are backed up before their first change when automatic backups are
+on; an upload that is cut off leaves the save as it was. Files cannot be moved between saves.
 
 ## Building
 

@@ -14,6 +14,7 @@ add_executable(savetinker_tests
     test_example_editor.cpp
     test_file_saves.cpp
     test_formats.cpp
+    test_ftp.cpp
     test_game_data.cpp
     test_game_info.cpp
     test_i18n.cpp

@@ -26,9 +26,15 @@ enum class Button { B, X, Y, L, R, ZL, ZR, Plus, Minus, Left, Right };
 
 bool pressed(Button button, bool repeat = false);
 
+// Row height in lines of text; small screens use less than the default 2.3.
+void setRowLines(float lines);
 float rowHeight();
 
 void focusNextRow();
+// True when the row focused last frame takes Left/Right itself (steppers, segmented choices).
+bool adjustableFocused();
+// For items not drawn with row(): gives the next item a pending focus request, or a restore aimed at `itemId`.
+void claimFocus(ImGuiID itemId);
 void cancelFocusRequest();
 void holdFocusRequests(bool hold);
 ImGuiID focusedRow();

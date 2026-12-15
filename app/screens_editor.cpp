@@ -195,6 +195,8 @@ public:
         if (!app.modalOpen()) {
             handleShortcuts(app);
             if (sidebarHadFocus_ && ui::pressed(ui::Button::Right)) focusContent_ = true;
+            // ImGui does not cross from the fields to the sidebar; without this, Left drops the focus.
+            else if (canLeaveFields_ && fieldsHadFocus_ && !ui::adjustableFocused() && ui::pressed(ui::Button::Left)) focusSidebar_ = true;
         }
         sidebarHadFocus_ = false;
         fieldsHadFocus_ = fieldsFocused_;
@@ -601,8 +603,11 @@ private:
         }
         case WidgetKind::Section: {
             if (!search_.empty()) ImGui::SetNextItemOpen(true);
+            // A page of collapsed sections has no rows to take the focus, so headers take it too.
+            ui::claimFocus(ImGui::GetID(label.c_str()));
             const bool open = ImGui::CollapsingHeader(label.c_str(), node.collapsed ? 0 : ImGuiTreeNodeFlags_DefaultOpen);
             ui::RowResult header;
+            header.id = ImGui::GetItemID();
             header.focused = ImGui::IsItemFocused();
             trackFocus(node, header);
             if (open) {

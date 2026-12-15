@@ -34,7 +34,7 @@ public:
         drawInfo(app, *entry);
         const auto running = app.platform().runningTitleId();
         if (running && (running->empty() || *running == titleId_))
-            ui::wrappedText(tr("Game running. Close it first."), ui::color::Warning);
+            ui::wrappedText(tr("Game running"), ui::color::Warning);
 
         ui::sectionTitle(tr("Saves"));
         for (const auto& save : entry->saves) {

@@ -183,7 +183,15 @@ public:
     void draw(App& app) override {
         auto& draft = editorDraft(app, titleId_);
         auto& manifest = draft.manifest;
-        ui::wrappedText(tr("Mark fields in the hex editor (Y menu)."), ui::color::TextDim);
+        ui::wrappedText(tr("Open a save in the hex editor, move to a value, press Y and pick Mark field here."), ui::color::TextDim);
+        if (const auto* title = app.findTitle(titleId_); title && !title->saves.empty()) {
+            ui::sectionTitle(tr("Mark fields in"));
+            for (std::size_t i = 0; i < title->saves.size(); ++i) {
+                const auto& save = title->saves[i];
+                if (ui::row(("##hex" + std::to_string(i)).c_str(), app.saveLabel(save), tr("Hex editor")).activated)
+                    app.push(makeHexScreen(app, save));
+            }
+        }
 
         ui::sectionTitle(tr("Editor"));
         if (ui::row("##name", tr("Name"), manifest.name).activated)

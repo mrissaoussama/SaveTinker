@@ -59,6 +59,8 @@ struct Progress {
 // ASCII case-insensitive order, for names.
 bool lessNoCase(std::string_view a, std::string_view b);
 
+class FtpService;
+
 class App {
 public:
     App(System& system, bool consoleGlyphs);
@@ -71,6 +73,7 @@ public:
     System& system() { return system_; }
     st::Platform& platform() { return *platform_; }
     st::Settings& settings() { return settings_; }
+    FtpService& ftp() { return *ftp_; }
     const st::Settings& settings() const { return settings_; }
     void saveSettings();
     st::EditorStore& editors() { return editors_; }
@@ -85,6 +88,7 @@ public:
     const TitleEntry* findTitle(const std::string& titleId) const;
     std::string userName(const std::string& userId) const;
     std::string saveLabel(const st::SaveInfo& save) const;
+    // Scans games and saves in a background task, from the next frame on.
     void reloadTitles();
 
     void push(std::unique_ptr<Screen> screen);
@@ -173,6 +177,8 @@ private:
     st::EditorStore editors_;
     st::BackupManager backups_;
     std::unique_ptr<st::HttpClient> http_;
+    std::unique_ptr<FtpService> ftp_;
+    bool ftpStartPending_ = false;
     st::RepoManager repoManager_;
     st::RepoCatalog catalog_;
     std::vector<st::RepoStatus> repoStatuses_;
@@ -184,6 +190,9 @@ private:
     std::vector<std::unique_ptr<Screen>> screens_;
     std::vector<std::unique_ptr<Screen>> retired_;
     std::optional<Task> task_;
+    bool titleReloadPending_ = false;
+    bool startupChecksPending_ = false;
+    void startTitleReload();
     std::optional<Prompt> prompt_;
     std::optional<Dialog> dialog_;
     std::vector<Toast> toasts_;
@@ -199,6 +208,8 @@ private:
 enum class FilePick { File, Folder, Either };
 
 std::unique_ptr<Screen> makeMainScreen();
+// Shares the SD card, editors and saves over FTP while it is open.
+std::unique_ptr<Screen> makeFtpScreen();
 std::unique_ptr<Screen> makeFileBrowser(std::string title, FilePick pick, std::filesystem::path start,
                                         std::function<void(App&, const std::filesystem::path&)> onPick);
 std::filesystem::path defaultBrowseFolder();

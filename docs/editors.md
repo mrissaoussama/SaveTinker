@@ -106,9 +106,7 @@ All value widgets take `label`, `key`, `help`, `readonly`, `bind`, `on_change` a
 | `{ {value = 3, label = "c"}, ... }` | As given. Entries without `value` get their position - 1. |
 | `{[0] = "a", [5] = "b"}`, `{[7] = "x"}`, string keys | The keys. |
 | `{[1] = "a", [2] = "b"}` | **0, 1**: keys exactly 1..n make it a plain list. |
-
-The last row catches `st.labels` files keyed `"1"`, `"2"`, ... with no `"0"`. Pass them through `st.options(map)`,
-which returns `{ {value =, label =}, ... }` sorted by value.
+| `st.map{[1] = "a", [2] = "b"}` | 1, 2. `st.labels` results are marked this way already. |
 
 ## Bindings
 
@@ -197,7 +195,8 @@ Encodings: `utf8` (default; length in bytes), `utf16` (handle's byte order), `ut
 | Call | |
 |---|---|
 | `st.data(path[, optional])` | Editor file. Missing: error, or nil when `optional`. |
-| `st.labels(path)` | JSON object from `st.data`, numeric keys as integers. Tries `<dir>/<st.lang>/<file>` first. |
+| `st.labels(path)` | JSON object from `st.data`, numeric keys as integers, marked with `st.map`. Tries `<dir>/<st.lang>/<file>` first. |
+| `st.map(t)` | Marks `t` so option lists use its keys as values. Returns `t`. |
 | `st.options(map)` | `{ {value =, label =}, ... }` sorted by value. |
 | `st.game_data.read(path[, optional])` | Game file (`"game_data": true`). Missing: error, or nil when `optional`. Max 32 MB. |
 | `st.game_data.list([dir])` | `{ {name =, size =, directory =}, ... }` |

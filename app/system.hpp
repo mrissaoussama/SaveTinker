@@ -25,6 +25,12 @@ public:
     virtual std::unique_ptr<st::Platform> createPlatform() = 0;
     virtual bool loadFonts() = 0;
     virtual void updateInput() {}
+    // Runs first on the thread of each background task.
+    virtual void enterWorkerThread() {}
+    // Layout of a 720p screen scaled to the display, but never below this.
+    virtual float minimumScale() const { return 0.5f; }
+    // Row height in lines of text.
+    virtual float rowLines() const { return 2.3f; }
     // Blocking native keyboard. Nothing means unsupported; an empty inner value means cancelled.
     virtual std::optional<std::optional<std::string>> nativeTextInput(const TextRequest&) { return std::nullopt; }
     virtual std::string language() const { return "en"; }
@@ -35,6 +41,8 @@ public:
     virtual bool usesKeyboard() const { return true; }
     virtual bool acceptsDroppedFiles() const { return false; }
     virtual std::vector<std::string> defaultSaveFolders() const { return {}; }
+    // The SD card's root, offered over FTP. Empty where there is none (PC).
+    virtual std::filesystem::path sdCardRoot() const { return {}; }
     virtual std::string environmentWarning() const { return {}; }
     // True when the app runs with less memory than the console could give it (album mode on Switch).
     virtual bool limitedMemory() const { return false; }

@@ -1,4 +1,5 @@
 #include <3ds.h>
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -22,7 +23,20 @@ public:
         socketBuffer_ = static_cast<u32*>(memalign(0x1000, kSocketBufferSize));
         socketsReady_ = socketBuffer_ && R_SUCCEEDED(socInit(socketBuffer_, kSocketBufferSize));
         cfgReady_ = R_SUCCEEDED(cfguInit());
+        if (R_FAILED(svcGetThreadPriority(&mainPriority_, CUR_THREAD_HANDLE))) mainPriority_ = 0x30;
     }
+
+    // The 3DS does not preempt a thread for another of the same priority, so a busy task (TLS, JSON, title
+    // scan) would hold the screen until it waits on I/O. One step below the UI thread lets frames through.
+    // 400x240: the 720p layout at 0.5 fits about 7 rows; this fits about 10.
+    float minimumScale() const override { return 0.42f; }
+    float rowLines() const override { return 1.9f; }
+
+    void enterWorkerThread() override {
+        svcSetThreadPriority(CUR_THREAD_HANDLE, std::min<s32>(mainPriority_ + 1, 0x3F));
+    }
+
+    s32 mainPriority_ = 0x30;
 
     ~CtrSystem() override {
         if (cfgReady_) cfguExit();
@@ -95,6 +109,7 @@ public:
 
     std::filesystem::path appPath() const override { return appPath_; }
     bool hasTouchKeyboard() const override { return true; }
+    std::filesystem::path sdCardRoot() const override { return "sdmc:/"; }
     bool usesKeyboard() const override { return false; }
 
     std::vector<std::string> defaultSaveFolders() const override {

@@ -117,6 +117,17 @@ public:
     virtual std::expected<std::shared_ptr<GameData>, std::string> openGameData(const std::string& titleId);
     // Called once a backup was written back over a save.
     virtual void afterRestore(const SaveInfo&) {}
+
+    // Reports how far titles() and saves() got (done, total), from the thread that scans. Empty to stop.
+    using ScanProgress = std::function<void(std::size_t done, std::size_t total)>;
+    virtual void setScanProgress(ScanProgress progress) { scanProgress_ = std::move(progress); }
+
+protected:
+    void reportScan(std::size_t done, std::size_t total) const {
+        if (scanProgress_) scanProgress_(done, total);
+    }
+
+    ScanProgress scanProgress_;
 };
 
 // Path of `path` below `root` with forward slashes. Works on device mounts like "save:/" where

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- FTP server (Settings > FTP server): shares the SD card, the editors folder and/or the saves, with an optional
+  password. Saves are backed up before their first change.
+  It keeps running after its screen is left and can start with the app.
+- 3DS: the game list loads in the background with progress, skips titles without saves and caches their details.
+  Smaller layout. Downloads reuse one connection.
+- Writing a save no longer rescans the game list.
+- Editor: Left from a field goes back to the page list; the change review fits small screens and scrolls.
+- Lists wrap from top to bottom as well as bottom to top.
+- Editor creator: opens the game's saves in the hex editor to mark fields.
+- Repositories: entries skipped as broken are shown on the repository and in the refresh message.
+- Editors: `st.map{...}` marks a table keyed 1..n so option lists use its keys as values; `st.labels` results are
+  marked already.
 - DS cartridges: 128 KB EEPROM saves are detected; writes are read back and verified.
 - Backups: manual and original backups are never pruned.
 - Fixed crashes from bad or old settings files.

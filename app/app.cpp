@@ -10,6 +10,7 @@
 #include <map>
 
 #include "curl_http_client.hpp"
+#include "ftp_service.hpp"
 #include "savetinker/manifest.hpp"
 #include "ui.hpp"
 
@@ -87,17 +88,24 @@ App::App(System& system, bool consoleGlyphs)
       updater_(*http_, SAVETINKER_UPDATE_REPO, SAVETINKER_VERSION, kAppAsset) {
     std::error_code ignored;
     std::filesystem::create_directories(editors_.libraryDir(), ignored);
+    editors_.setCaching(true);
+    ui::setRowLines(system.rowLines());
+    static_cast<st::CurlHttpClient&>(*http_).setLogger([this](const std::string& line) { log("net", line); });
     applyLanguage();
     applySaveFolders();
     repoStatuses_ = repoManager_.loadCached(settings_.repos, catalog_);
     reloadTitles();
     screens_.push_back(makeMainScreen());
     ui::focusNextRow();
-    if (settings_.checkUpdatesOnStart && repoManager_.cacheStale(settings_.repos, std::chrono::hours(24))) refreshRepos(false);
-    else if (settings_.checkUpdatesOnStart && updater_.configured()) checkAppUpdate(true);
+    // After the game list: one task runs at a time.
+    startupChecksPending_ = settings_.checkUpdatesOnStart;
+    ftp_ = std::make_unique<FtpService>();
+    ftpStartPending_ = settings_.ftpOnStart;
 }
 
-App::~App() = default;
+App::~App() {
+    if (ftp_) ftp_->stop(*this);
+}
 
 std::string defaultRepoUrl() {
     return SAVETINKER_DEFAULT_REPO;
@@ -123,8 +131,23 @@ bool isSwitchSystemTitle(const std::string& titleId) {
 }
 
 void App::reloadTitles() {
-    titles_.clear();
-    userNames_.clear();
+    // Also the moment to pick up editor folders changed outside the app (FTP, a copy by hand).
+    editors_.invalidate();
+    titleReloadPending_ = true;
+}
+
+namespace {
+
+struct TitleScan {
+    std::vector<TitleEntry> titles;
+    std::map<std::string, std::string> userNames;
+};
+
+TitleScan scanTitles(st::Platform& platform, bool hideSystemSaves) {
+    TitleScan scan;
+    auto& titles_ = scan.titles;
+    auto& userNames_ = scan.userNames;
+    auto* platform_ = &platform;
     for (const auto& user : platform_->users()) userNames_[user.id] = user.nickname;
 
     std::map<std::string, TitleEntry> byId;
@@ -139,7 +162,7 @@ void App::reloadTitles() {
     }
     const bool switchIds = platform_->gamePlatform() == "switch" || platform_->gamePlatform() == "switch2";
     for (auto& [id, entry] : byId) {
-        if (settings_.hideSystemSaves) {
+        if (hideSystemSaves) {
             std::erase_if(entry.saves, [](const st::SaveInfo& save) { return save.kind == st::SaveKind::System; });
             // System programs have no name; this also keeps the PC demo games.
             if (switchIds && entry.info.name.empty() && isSwitchSystemTitle(id)) continue;
@@ -152,6 +175,30 @@ void App::reloadTitles() {
         if (lessNoCase(a.info.name, b.info.name)) return true;
         if (lessNoCase(b.info.name, a.info.name)) return false;
         return a.info.titleId < b.info.titleId;
+    });
+    return scan;
+}
+
+}
+
+void App::startTitleReload() {
+    titleReloadPending_ = false;
+    const bool hideSystemSaves = settings_.hideSystemSaves;
+    runTask(tr("Loading games"), [this, hideSystemSaves](Progress& progress) -> std::function<void(App&)> {
+        progress.items = true;
+        platform_->setScanProgress([&progress](std::size_t done, std::size_t total) {
+            progress.total = total;
+            progress.done = done;
+        });
+        struct Reset {
+            st::Platform& platform;
+            ~Reset() { platform.setScanProgress({}); }
+        } reset{*platform_};
+        auto scan = scanTitles(*platform_, hideSystemSaves);
+        return [scan = std::move(scan)](App& app) mutable {
+            app.titles_ = std::move(scan.titles);
+            app.userNames_ = std::move(scan.userNames);
+        };
     });
 }
 
@@ -276,7 +323,8 @@ void App::runTask(std::string label, std::function<std::function<void(App&)>(Pro
         return;
     }
     auto progress = std::make_shared<Progress>();
-    auto future = std::async(std::launch::async, [work = std::move(work), progress]() -> std::function<void(App&)> {
+    auto future = std::async(std::launch::async, [this, work = std::move(work), progress]() -> std::function<void(App&)> {
+        system_.enterWorkerThread();
         try {
             return work(*progress);
         } catch (const std::exception& error) {
@@ -327,7 +375,15 @@ void App::refreshRepos(bool notify) {
             app.catalog_ = std::move(fresh);
             app.repoStatuses_ = std::move(statuses);
             const auto failed = std::ranges::count_if(app.repoStatuses_, [](const st::RepoStatus& s) { return !s.error.empty(); });
-            if (notify) app.toast(failed ? trf("{} repositories unreachable", failed) : tr("Repositories updated"), failed > 0);
+            std::size_t skipped = 0;
+            for (const auto& repo : app.catalog_.repos()) {
+                skipped += repo.index.warnings.size();
+                for (const auto& warning : repo.index.warnings) app.log("repo", repo.url + ": " + warning);
+            }
+            if (!notify) return;
+            if (failed) app.toast(trf("{} repositories unreachable", failed), true);
+            else if (skipped) app.toast(trf("Repositories updated, {} broken entries skipped", skipped), true);
+            else app.toast(tr("Repositories updated"));
         };
     });
 }
@@ -443,13 +499,25 @@ void App::frame() {
     // ImGui closes popups on B inside NewFrame, so use last frame's popup state to avoid also leaving the screen.
     popupWasOpen_ = popupOpenAtEnd_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    scale_ = std::max(0.5f, display.y / 720.0f) * settings_.uiScale;
+    scale_ = std::max(system_.minimumScale(), display.y / 720.0f) * settings_.uiScale;
     if (scale_ != appliedScale_) applyStyle();
 
     if (task_ && task_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         auto finish = task_->result.get();
         task_.reset();
         if (finish) finish(*this);
+    }
+    if (!task_ && titleReloadPending_) startTitleReload();
+    // After the first game list, which the saves folder needs.
+    if (!task_ && ftpStartPending_) {
+        ftpStartPending_ = false;
+        if (!ftp_->start(*this)) toast(ftp_->error(), true);
+    }
+    ftp_->poll(*this);
+    if (!task_ && startupChecksPending_) {
+        startupChecksPending_ = false;
+        if (repoManager_.cacheStale(settings_.repos, std::chrono::hours(24))) refreshRepos(false);
+        else if (updater_.configured()) checkAppUpdate(true);
     }
 
     const ImVec2 margin = ImGui::GetStyle().WindowPadding;
@@ -498,7 +566,8 @@ void App::drawHeader(ImDrawList* draw, ImVec2 origin, float width, float height)
     const char* name = "SaveTinker";
     draw->AddText(ImVec2(origin.x, textY), ui::color::Accent, name);
     const std::string warning = system_.environmentWarning();
-    const std::string right = warning.empty() ? "v" SAVETINKER_VERSION : warning;
+    std::string right = warning.empty() ? "v" SAVETINKER_VERSION : warning;
+    if (ftp_ && ftp_->running()) right = "FTP  " + right;
     const float rightWidth = ImGui::CalcTextSize(right.c_str()).x;
 
     // Narrow screens drop the leading path parts first.

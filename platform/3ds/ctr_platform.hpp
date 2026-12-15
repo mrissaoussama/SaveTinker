@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <optional>
 
 #include "ds_card.hpp"
@@ -38,8 +39,18 @@ private:
 
     std::vector<InstalledTitle> scan();
     const InstalledTitle* find(const std::string& titleId);
+    // SMDH or DS banner of a title, read from the title on first use and then from an SD card cache: reading
+    // each title takes about 0.2 s, minutes on a console with hundreds of titles.
+    Bytes details(const InstalledTitle& title);
+    void saveDetailsCache();
 
     std::map<std::string, InstalledTitle> installed_;
+    std::vector<SaveInfo> scannedSaves_;
+    bool scanFresh_ = false;
+    std::map<std::pair<std::uint64_t, std::uint16_t>, Bytes> detailsCache_;
+    bool detailsLoaded_ = false;
+    bool detailsChanged_ = false;
+    std::set<std::pair<std::uint64_t, std::uint16_t>> detailsUsed_;
     std::optional<DsCard::Info> dsCard_;
     bool amReady_ = false;
     bool cfgReady_ = false;

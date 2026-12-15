@@ -22,6 +22,7 @@ add_library(savetinker_core STATIC
     src/editor_template.cpp
     src/file_saves.cpp
     src/formats.cpp
+    src/ftp_server.cpp
     src/game_data.cpp
     src/i18n.cpp
     src/lua_save_api.cpp
@@ -38,5 +39,8 @@ add_library(savetinker_core STATIC
 )
 target_include_directories(savetinker_core PUBLIC include PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(savetinker_core PUBLIC nlohmann_json PRIVATE lua miniz qrcodegen zstd)
+if(WIN32)
+    target_link_libraries(savetinker_core PUBLIC ws2_32)
+endif()
 target_compile_options(savetinker_core PRIVATE -Wall -Wextra)
 target_compile_definitions(savetinker_core PUBLIC SAVETINKER_VERSION="${PROJECT_VERSION}")

@@ -1,9 +1,12 @@
 #include "ctr_platform.hpp"
 
 #include <3ds.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <format>
+#include <iterator>
+#include <fstream>
 #include <utility>
 
 #include "savetinker/file_saves.hpp"
@@ -335,6 +338,71 @@ std::vector<CtrPlatform::InstalledTitle> CtrPlatform::scan() {
     return titles;
 }
 
+namespace {
+constexpr char kDetailsMagic[4] = {'S', 'T', 'D', '1'};
+}
+
+Bytes CtrPlatform::details(const InstalledTitle& title) {
+    const auto cachePath = dataRoot() / "cache" / "titles.bin";
+    if (!detailsLoaded_) {
+        detailsLoaded_ = true;
+        std::ifstream in(cachePath, std::ios::binary);
+        char magic[4] = {};
+        std::uint32_t count = 0;
+        if (in.read(magic, 4) && std::equal(magic, magic + 4, kDetailsMagic) && in.read(reinterpret_cast<char*>(&count), 4)) {
+            for (std::uint32_t i = 0; i < count; ++i) {
+                std::uint64_t id = 0;
+                std::uint16_t version = 0;
+                std::uint32_t size = 0;
+                if (!in.read(reinterpret_cast<char*>(&id), 8) || !in.read(reinterpret_cast<char*>(&version), 2) ||
+                    !in.read(reinterpret_cast<char*>(&size), 4) || size > kBannerSize + kSmdhSize)
+                    break;
+                Bytes data(size);
+                if (size && !in.read(reinterpret_cast<char*>(data.data()), size)) break;
+                detailsCache_[{id, version}] = std::move(data);
+            }
+        }
+    }
+    const std::uint16_t version = title.updateVersion.value_or(title.version);
+    detailsUsed_.insert({title.id, version});
+    if (auto found = detailsCache_.find({title.id, version}); found != detailsCache_.end()) return found->second;
+    Bytes data = title.dsiWare ? readBanner(MEDIATYPE_NAND, title.id) : readSmdh(title.id, title.mediaType);
+    // Game card titles come and go; keep only titles installed on the console.
+    if (!data.empty() && title.mediaType != MEDIATYPE_GAME_CARD) {
+        detailsCache_[{title.id, version}] = data;
+        detailsChanged_ = true;
+    }
+    return data;
+}
+
+void CtrPlatform::saveDetailsCache() {
+    // Titles removed, updated or without a save drop out of the file.
+    const auto unused = std::erase_if(detailsCache_, [this](const auto& entry) { return !detailsUsed_.contains(entry.first); });
+    detailsUsed_.clear();
+    if (!detailsChanged_ && unused == 0) return;
+    detailsChanged_ = false;
+    const auto cachePath = dataRoot() / "cache" / "titles.bin";
+    std::error_code ignored;
+    std::filesystem::create_directories(cachePath.parent_path(), ignored);
+    const auto temporary = std::filesystem::path(cachePath).concat(".tmp");
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        const auto count = static_cast<std::uint32_t>(detailsCache_.size());
+        out.write(kDetailsMagic, 4);
+        out.write(reinterpret_cast<const char*>(&count), 4);
+        for (const auto& [key, data] : detailsCache_) {
+            const auto size = static_cast<std::uint32_t>(data.size());
+            out.write(reinterpret_cast<const char*>(&key.first), 8);
+            out.write(reinterpret_cast<const char*>(&key.second), 2);
+            out.write(reinterpret_cast<const char*>(&size), 4);
+            out.write(reinterpret_cast<const char*>(data.data()), size);
+        }
+        if (!out) return;
+    }
+    std::filesystem::rename(temporary, cachePath, ignored);
+}
+
 const CtrPlatform::InstalledTitle* CtrPlatform::find(const std::string& titleId) {
     if (installed_.empty()) scan();
     const auto found = installed_.find(titleId);
@@ -345,20 +413,61 @@ std::string CtrPlatform::dsTitleId(const std::string& gameCode) {
     return cartridgeTitleId(gameCode);
 }
 
+namespace {
+
+// The saves a title has: its save data and extra data, or its DSiWare save folder.
+std::vector<SaveInfo> titleSaves(std::uint64_t id, std::uint8_t mediaType, bool dsiWare, FS_Archive twl) {
+    std::vector<SaveInfo> found;
+    std::array<std::uint32_t, 3> storage{};
+    FS_Archive archive = 0;
+    if (dsiWare) {
+        Handle folder = 0;
+        const std::string path = dsiWareFolder(id);
+        if (twl && R_SUCCEEDED(FSUSER_OpenDirectory(&folder, twl, fsMakePath(PATH_ASCII, path.c_str())))) {
+            FSDIR_Close(folder);
+            found.push_back({formatTitleId(id), SaveKind::Device});
+        }
+        return found;
+    }
+    if (R_SUCCEEDED(FSUSER_OpenArchive(&archive, ARCHIVE_USER_SAVEDATA, saveArchivePath(id, mediaType, storage)))) {
+        FSUSER_CloseArchive(archive);
+        found.push_back({formatTitleId(id), SaveKind::Device});
+    }
+    if (R_SUCCEEDED(FSUSER_OpenArchive(&archive, ARCHIVE_EXTDATA, extDataPath(id, storage)))) {
+        FSUSER_CloseArchive(archive);
+        found.push_back({formatTitleId(id), SaveKind::ExtData});
+    }
+    return found;
+}
+
+}
+
+// One pass over the installed titles that also finds their saves, for saves() to return: the app drops titles
+// without a save, so their name and icon are not read at all (as Checkpoint does).
 std::vector<TitleInfo> CtrPlatform::titles() {
     u8 language = CFG_LANGUAGE_EN;
     if (cfgReady_) CFGU_GetSystemLanguage(&language);
     std::vector<TitleInfo> result;
-    for (const auto& title : scan()) {
+    scannedSaves_.clear();
+    const auto titles = scan();
+    FS_Archive twl = 0;
+    if (R_FAILED(FSUSER_OpenArchive(&twl, ARCHIVE_NAND_TWL_FS, fsMakePath(PATH_EMPTY, "")))) twl = 0;
+    std::size_t done = 0;
+    for (const auto& title : titles) {
+        reportScan(done++, titles.size());
+        auto found = titleSaves(title.id, title.mediaType, title.dsiWare, twl);
+        if (found.empty()) continue;
+        std::ranges::move(found, std::back_inserter(scannedSaves_));
         TitleInfo info;
         info.platform = title.dsiWare ? "nds" : "3ds";
         info.titleId = formatTitleId(title.id);
         info.version = title.updateVersion.value_or(title.version);
-        info.displayVersion = formatVersion(static_cast<std::uint16_t>(info.version));
+        // Version 0 is a game with no update installed; "v0.0.0" in the list says nothing useful.
+        if (info.version) info.displayVersion = formatVersion(static_cast<std::uint16_t>(info.version));
         info.addOns = title.addOns;
-        auto details = title.dsiWare ? parseDsBanner(readBanner(MEDIATYPE_NAND, title.id), language)
-                                     : parseSmdh(readSmdh(title.id, title.mediaType), language);
-        if (auto& smdh = details) {
+        const Bytes raw = details(title);
+        auto parsed = title.dsiWare ? parseDsBanner(raw, language) : parseSmdh(raw, language);
+        if (auto& smdh = parsed) {
             info.name = std::move(smdh->shortTitle);
             info.publisher = std::move(smdh->publisher);
             info.icon = std::move(smdh->iconTga);
@@ -366,6 +475,10 @@ std::vector<TitleInfo> CtrPlatform::titles() {
         if (info.name.empty()) info.name = info.titleId;
         result.push_back(std::move(info));
     }
+    reportScan(titles.size(), titles.size());
+    scanFresh_ = true;
+    if (twl) FSUSER_CloseArchive(twl);
+    saveDetailsCache();
     if (dsCard_) {
         TitleInfo card;
         card.platform = "nds";
@@ -383,30 +496,17 @@ std::vector<TitleInfo> CtrPlatform::titles() {
 
 std::vector<SaveInfo> CtrPlatform::saves() {
     std::vector<SaveInfo> result;
-    FS_Archive twl = 0;
-    const bool haveTwl = R_SUCCEEDED(FSUSER_OpenArchive(&twl, ARCHIVE_NAND_TWL_FS, fsMakePath(PATH_EMPTY, "")));
-    for (const auto& title : scan()) {
-        std::array<std::uint32_t, 3> storage{};
-        FS_Archive archive = 0;
-        if (title.dsiWare) {
-            Handle folder = 0;
-            const std::string path = dsiWareFolder(title.id);
-            if (haveTwl && R_SUCCEEDED(FSUSER_OpenDirectory(&folder, twl, fsMakePath(PATH_ASCII, path.c_str())))) {
-                FSDIR_Close(folder);
-                result.push_back({formatTitleId(title.id), SaveKind::Device});
-            }
-            continue;
-        }
-        if (R_SUCCEEDED(FSUSER_OpenArchive(&archive, ARCHIVE_USER_SAVEDATA, saveArchivePath(title.id, title.mediaType, storage)))) {
-            FSUSER_CloseArchive(archive);
-            result.push_back({formatTitleId(title.id), SaveKind::Device});
-        }
-        if (R_SUCCEEDED(FSUSER_OpenArchive(&archive, ARCHIVE_EXTDATA, extDataPath(title.id, storage)))) {
-            FSUSER_CloseArchive(archive);
-            result.push_back({formatTitleId(title.id), SaveKind::ExtData});
-        }
+    if (scanFresh_) {
+        // titles() has just scanned when the app reloads its list.
+        result = std::move(scannedSaves_);
+        scannedSaves_.clear();
+    } else {
+        FS_Archive twl = 0;
+        if (R_FAILED(FSUSER_OpenArchive(&twl, ARCHIVE_NAND_TWL_FS, fsMakePath(PATH_EMPTY, "")))) twl = 0;
+        for (const auto& title : scan()) std::ranges::move(titleSaves(title.id, title.mediaType, title.dsiWare, twl), std::back_inserter(result));
+        if (twl) FSUSER_CloseArchive(twl);
     }
-    if (haveTwl) FSUSER_CloseArchive(twl);
+    scanFresh_ = false;
     if (dsCard_) result.push_back({dsTitleId(dsCard_->gameCode), SaveKind::DsCard, {}, dsCard_->size});
     return result;
 }

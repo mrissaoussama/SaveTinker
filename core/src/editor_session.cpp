@@ -190,12 +190,22 @@ int functionField(Context& context, int table, const char* key) {
     return ref;
 }
 
-// Accepts {"a", "b"} (values 0, 1, ...), {{value = 3, label = "c"}} or {[3] = "c"}.
+// True for a table passed through st.map (st.labels does this).
+bool markedAsMap(lua_State* L, int index) {
+    if (!lua_getmetatable(L, index)) return false;
+    lua_getfield(L, -1, "__st_map");
+    const bool map = lua_toboolean(L, -1);
+    lua_pop(L, 2);
+    return map;
+}
+
+// Accepts {"a", "b"} (values 0, 1, ...), {{value = 3, label = "c"}}, {[3] = "c"} or st.map{...}.
 std::vector<UiOption> readOptions(lua_State* L, int index) {
     std::vector<UiOption> options;
     index = lua_absindex(L, index);
     if (!lua_istable(L, index)) luaL_error(L, "options must be a table");
-    const auto length = static_cast<lua_Integer>(lua_rawlen(L, index));
+    const bool map = markedAsMap(L, index);
+    const auto length = map ? 0 : static_cast<lua_Integer>(lua_rawlen(L, index));
     lua_Integer keyCount = 0;
     lua_pushnil(L);
     while (lua_next(L, index)) {

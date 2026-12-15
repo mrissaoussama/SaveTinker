@@ -51,6 +51,12 @@ Settings loadSettings(const std::filesystem::path& path, const std::vector<std::
     settings.skippedVersion = read(root, "skipped_version", settings.skippedVersion);
     settings.gameSort = read(root, "game_sort", settings.gameSort);
     settings.hideSystemSaves = read(root, "hide_system_saves", settings.hideSystemSaves);
+    settings.ftpShareSd = read(root, "ftp_share_sd", settings.ftpShareSd);
+    settings.ftpShareEditors = read(root, "ftp_share_editors", settings.ftpShareEditors);
+    settings.ftpShareSaves = read(root, "ftp_share_saves", settings.ftpShareSaves);
+    if (const int port = read(root, "ftp_port", settings.ftpPort); port >= 1 && port <= 65535) settings.ftpPort = port;
+    settings.ftpPassword = read(root, "ftp_password", settings.ftpPassword);
+    settings.ftpOnStart = read(root, "ftp_on_start", settings.ftpOnStart);
     if (auto folders = root.find("save_folders"); folders != root.end() && folders->is_array())
         for (const auto& folder : *folders)
             if (folder.is_string()) settings.saveFolders.push_back(folder.get<std::string>());
@@ -88,6 +94,12 @@ bool saveSettings(const std::filesystem::path& path, const Settings& settings) {
         {"skipped_version", settings.skippedVersion},
         {"game_sort", settings.gameSort},
         {"hide_system_saves", settings.hideSystemSaves},
+        {"ftp_share_sd", settings.ftpShareSd},
+        {"ftp_share_editors", settings.ftpShareEditors},
+        {"ftp_share_saves", settings.ftpShareSaves},
+        {"ftp_port", settings.ftpPort},
+        {"ftp_password", settings.ftpPassword},
+        {"ftp_on_start", settings.ftpOnStart},
         {"repos", repos},
         {"save_folders", settings.saveFolders},
         {"save_locations", locations},

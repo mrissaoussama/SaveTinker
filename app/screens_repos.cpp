@@ -233,6 +233,10 @@ public:
         if (status != app.repoStatuses().end() && !status->error.empty())
             ui::wrappedText((status->fromCache ? tr("Offline copy.") + " " : "") + status->error, ui::color::Warning);
         if (!entry->enabled) ui::wrappedText(tr("This repository is disabled."), ui::color::Warning);
+        if (repo && !repo->index.warnings.empty()) {
+            ui::sectionTitle(tr("Skipped entries"));
+            for (const auto& warning : repo->index.warnings) ui::wrappedText(warning, ui::color::Warning);
+        }
 
         ui::sectionTitle(tr("Editors"));
         if (!repo || repo->index.editors.empty()) ui::dimText(tr("No editors listed."));
