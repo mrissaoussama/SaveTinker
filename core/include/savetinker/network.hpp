@@ -51,8 +51,12 @@ public:
 
     std::expected<Bytes, std::string> downloadEditor(const RepoEditorEntry& editor, const ProgressCallback& progress = {});
 
+    // Gets one line per refreshed repository: how long each step took.
+    void setLogger(std::function<void(const std::string&)> logger) { logger_ = std::move(logger); }
+
 private:
     std::filesystem::path cachePath(const std::string& url) const;
+    std::function<void(const std::string&)> logger_;
 
     HttpClient& client_;
     std::filesystem::path cacheDir_;

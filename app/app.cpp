@@ -90,6 +90,7 @@ App::App(System& system, bool consoleGlyphs)
     std::filesystem::create_directories(editors_.libraryDir(), ignored);
     editors_.setCaching(true);
     static_cast<st::CurlHttpClient&>(*http_).setLogger([this](const std::string& line) { log("net", line); });
+    repoManager_.setLogger([this](const std::string& line) { log("repo", line); });
     applyLanguage();
     applySaveFolders();
     repoStatuses_ = repoManager_.loadCached(settings_.repos, catalog_);

@@ -80,16 +80,26 @@ std::vector<RepoStatus> RepoManager::refresh(const std::vector<RepoEntry>& repos
     for (const auto& repo : repos) {
         RepoStatus status;
         status.url = repo.url;
+        using Clock = std::chrono::steady_clock;
+        const auto since = [](Clock::time_point from) { return std::chrono::duration<double>(Clock::now() - from).count(); };
+        auto mark = Clock::now();
         auto body = download(client_, repo.url, kMaxIndexSize);
+        const double downloaded = since(mark);
         std::optional<RepoIndex> index;
         if (body) {
+            mark = Clock::now();
             auto parsed = parseRepoIndex(asText(*body), repo.url);
+            const double parseTime = since(mark);
             if (parsed) {
                 index = std::move(*parsed);
+                mark = Clock::now();
                 try {
                     writeBinaryFile(cachePath(repo.url), *body);
                 } catch (const std::exception&) {
                 }
+                if (logger_)
+                    logger_(std::format("{}: download {:.2f}s, parse {:.2f}s, cache write {:.2f}s", repo.url, downloaded, parseTime,
+                                        since(mark)));
             } else {
                 status.error = parsed.error();
             }
