@@ -338,7 +338,7 @@ private:
             const bool hasUpdate = update != updates.end();
             const std::string value = hasUpdate ? std::string(ui::glyph("\xE2\x86\x91", "^")) + " v" + update->editor->version
                                                 : "v" + editor.manifest.version;
-            if (ui::row(editor.manifest.id.c_str(), editor.manifest.name + "   " + platforms, value,
+            if (ui::row(editor.manifest.id.c_str(), editor.manifest.name + "  |  " + platforms, value,
                         hasUpdate ? ui::color::Accent : ui::color::TextDim)
                     .activated)
                 app.push(makeEditorDetailScreen(editor.manifest.id));

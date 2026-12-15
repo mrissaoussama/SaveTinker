@@ -515,6 +515,7 @@ void App::frame() {
         task_.reset();
         if (finish) finish(*this);
     }
+    if (task_) system_.whileTaskRuns();
     if (!task_ && titleReloadPending_) startTitleReload();
     // After the first game list, which the saves folder needs.
     if (!task_ && ftpStartPending_) {

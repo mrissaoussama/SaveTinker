@@ -27,6 +27,8 @@ public:
     virtual void updateInput() {}
     // Runs first on the thread of each background task.
     virtual void enterWorkerThread() {}
+    // Called each frame while a background task runs.
+    virtual void whileTaskRuns() {}
     // Layout of a 720p screen scaled to the display, but never below this.
     virtual float minimumScale() const { return 0.5f; }
     // Row height in lines of text.

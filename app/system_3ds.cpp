@@ -32,6 +32,10 @@ public:
     float minimumScale() const override { return 0.42f; }
     float rowLines() const override { return 1.9f; }
 
+    // The worker runs below the UI thread and only gets the CPU while a frame waits; drawing a frame takes most of
+    // it, so a half-second parse took 8 s. Leave it part of every frame instead.
+    void whileTaskRuns() override { svcSleepThread(10'000'000); }
+
     void enterWorkerThread() override {
         svcSetThreadPriority(CUR_THREAD_HANDLE, std::min<s32>(mainPriority_ + 1, 0x3F));
     }

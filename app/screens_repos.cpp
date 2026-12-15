@@ -258,7 +258,7 @@ public:
                     if (platforms.find(st::platformDisplayName(game.platform)) == std::string::npos)
                         platforms += (platforms.empty() ? "" : ", ") + st::platformDisplayName(game.platform);
                 if (editor.library()) platforms = tr("Library");
-                if (ui::row(editor.id.c_str(), editor.name + "   " + platforms, state, stateColor).activated)
+                if (ui::row(editor.id.c_str(), editor.name + "  |  " + platforms, state, stateColor).activated)
                     app.push(makeRepoEditorScreen(url_, editor.id));
             }
         }
