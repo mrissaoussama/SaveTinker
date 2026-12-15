@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <vector>
 #include <format>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -30,12 +32,25 @@ std::optional<std::string> readTextFile(const fs::path& path) {
     return std::string(std::istreambuf_iterator<char>(stream), {});
 }
 
+// One buffered write: on 3DS a stream wrote the SD card in small pieces, and an 18 KB index took seconds.
+// Skips the write when the file already holds these bytes.
 void writeBinaryFile(const fs::path& path, ByteView data) {
+    std::error_code error;
+    if (fs::file_size(path, error) == data.size() && !error) {
+        if (std::FILE* existing = std::fopen(path.string().c_str(), "rb")) {
+            std::vector<std::uint8_t> current(data.size());
+            const bool same = std::fread(current.data(), 1, current.size(), existing) == current.size() &&
+                              std::equal(current.begin(), current.end(), data.begin());
+            std::fclose(existing);
+            if (same) return;
+        }
+    }
     fs::create_directories(path.parent_path());
-    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-    stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-    stream.close();
-    if (!stream) throw std::runtime_error("cannot write " + path.string());
+    std::FILE* file = std::fopen(path.string().c_str(), "wb");
+    if (!file) throw std::runtime_error("cannot write " + path.string());
+    std::setvbuf(file, nullptr, _IOFBF, std::max<std::size_t>(data.size(), 4096));
+    const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
+    if (std::fclose(file) != 0 || !written) throw std::runtime_error("cannot write " + path.string());
 }
 
 std::string stringField(const nlohmann::json& object, const char* key) {

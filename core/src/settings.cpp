@@ -45,7 +45,7 @@ Settings loadSettings(const std::filesystem::path& path, const std::vector<std::
 
     settings.autoBackup = read(root, "auto_backup", settings.autoBackup);
     settings.backupsToKeep = std::clamp(read(root, "backups_to_keep", settings.backupsToKeep), 1, 100);
-    settings.uiScale = std::clamp(read(root, "ui_scale", settings.uiScale), 0.75f, 2.0f);
+    settings.uiScale = std::clamp(read(root, "ui_scale", settings.uiScale), 0.6f, 2.0f);
     settings.language = read(root, "language", settings.language);
     settings.checkUpdatesOnStart = read(root, "check_updates_on_start", settings.checkUpdatesOnStart);
     settings.skippedVersion = read(root, "skipped_version", settings.skippedVersion);

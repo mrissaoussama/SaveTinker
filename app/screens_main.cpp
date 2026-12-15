@@ -611,17 +611,19 @@ private:
 
         ui::sectionTitle(tr("Display"));
         {
-            static constexpr float sizes[] = {0.85f, 1.0f, 1.15f, 1.3f};
-            static constexpr const char* names[] = {tr_noop("Small"), tr_noop("Normal"), tr_noop("Large"), tr_noop("Larger")};
-            int index = 1;
-            for (int i = 0; i < 4; ++i)
+            static constexpr float sizes[] = {0.7f, 0.85f, 1.0f, 1.15f, 1.3f, 1.5f};
+            static constexpr const char* names[] = {tr_noop("Tiny"),  tr_noop("Small"),  tr_noop("Normal"),
+                                                    tr_noop("Large"), tr_noop("Larger"), tr_noop("Huge")};
+            constexpr int count = static_cast<int>(std::size(sizes));
+            int index = 2;
+            for (int i = 0; i < count; ++i)
                 if (std::abs(sizes[i] - settings.uiScale) < 0.01f) index = i;
             const auto result = ui::row("##scale", tr("Interface size"), ui::stepper(tr(names[index])));
             const int step = ui::horizontalInput(result.id, result.focused);
             int next = index;
             if (step < 0) next = std::max(0, index - 1);
-            if (step > 0) next = std::min(3, index + 1);
-            if (result.activated) next = (index + 1) % 4;
+            if (step > 0) next = std::min(count - 1, index + 1);
+            if (result.activated) next = (index + 1) % count;
             if (next != index) {
                 settings.uiScale = sizes[next];
                 changed = true;

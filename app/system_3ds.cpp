@@ -29,9 +29,9 @@ public:
     // The 3DS does not preempt a thread for another of the same priority, so a busy task (TLS, JSON, title
     // scan) would hold the screen until it waits on I/O. One step below the UI thread lets frames through.
     // 400x240: the 720p layout at 0.5 fits about 7 rows; this fits about 10.
-    float minimumScale() const override { return 0.42f; }
+    float minimumScale() const override { return 0.25f; }
     // Text is about 9 px here and cannot shrink much, so the interface size mostly changes row height.
-    float rowLines(float uiScale) const override { return std::clamp(1.9f * uiScale * uiScale, 1.45f, 2.6f); }
+    float rowLines(float uiScale) const override { return std::clamp(1.7f * uiScale * uiScale, 1.35f, 2.4f); }
 
     // The worker runs below the UI thread and only gets the CPU while a frame waits; drawing a frame takes most of
     // it, so a half-second parse took 8 s. Leave it part of every frame instead.

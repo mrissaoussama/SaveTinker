@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
+- Interface size now changes text size too (it only changed spacing before). New sizes: Tiny and Huge.
+- 3DS: smaller text and rows; Interface size also sets row height there.
+- 3DS: background tasks get CPU time while they run, so refreshes and the game list finish sooner.
+- 3DS: refreshing repositories no longer rewrites an unchanged index; one refresh took two minutes writing it.
 - FTP server (Settings > FTP server): shares the SD card, the editors folder and/or the saves, with an optional
   password. Saves are backed up before their first change.
   It keeps running after its screen is left and can start with the app.
 - 3DS: the game list loads in the background with progress, skips titles without saves and caches their details.
-  Smaller layout. Downloads reuse one connection.
+  Downloads reuse one connection.
 - Writing a save no longer rescans the game list.
 - Games and Editors tabs: search (also on −) and a Show filter (with editors, game editors, generic, by
   console). The game list no longer recounts editors every frame.

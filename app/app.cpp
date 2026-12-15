@@ -499,6 +499,9 @@ void App::applyStyle() {
     style.ScaleAllSizes(scale_);
     style.FontSizeBase = 22.0f * scale_;
     ImGui::GetStyle() = style;
+    // ImGui 1.92 keeps the font size from the start of the frame and writes it back over style.FontSizeBase;
+    // a new size only takes through this field, from the next frame.
+    ImGui::GetStyle()._NextFrameFontSizeBase = style.FontSizeBase;
     appliedScale_ = scale_;
 }
 
