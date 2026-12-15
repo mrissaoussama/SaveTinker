@@ -605,7 +605,11 @@ private:
             if (!search_.empty()) ImGui::SetNextItemOpen(true);
             // A page of collapsed sections has no rows to take the focus, so headers take it too.
             ui::claimFocus(ImGui::GetID(label.c_str()));
+            // At small scales the default padding leaves no room under the baseline.
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                                ImVec2(ImGui::GetStyle().FramePadding.x, std::max(ImGui::GetStyle().FramePadding.y, ImGui::GetFontSize() * 0.4f)));
             const bool open = ImGui::CollapsingHeader(label.c_str(), node.collapsed ? 0 : ImGuiTreeNodeFlags_DefaultOpen);
+            ImGui::PopStyleVar();
             ui::RowResult header;
             header.id = ImGui::GetItemID();
             header.focused = ImGui::IsItemFocused();

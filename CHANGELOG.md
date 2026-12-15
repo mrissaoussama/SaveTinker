@@ -8,6 +8,10 @@
 - 3DS: the game list loads in the background with progress, skips titles without saves and caches their details.
   Smaller layout. Downloads reuse one connection.
 - Writing a save no longer rescans the game list.
+- Games and Editors tabs: search and a Show filter (with editors, game editors, generic, by console).
+- Settings shows the FTP server address while it runs.
+- 3DS: section headers no longer cut off the tails of letters.
+- FTP on 3DS: data connections work.
 - Editor: Left from a field goes back to the page list; the change review fits small screens and scrolls.
 - Lists wrap from top to bottom as well as bottom to top.
 - Editor creator: opens the game's saves in the hex editor to mark fields.

@@ -1,5 +1,6 @@
 #include "imgui_impl_citro3d.hpp"
 
+#include <cmath>
 #include <3ds.h>
 #include <algorithm>
 #include <citro3d.h>
@@ -188,8 +189,9 @@ void ImGui_ImplCitro3D_RenderDrawData(ImDrawData* drawData, float screenWidth, f
             const float bottom = std::min(command.ClipRect.w - origin.y, screenHeight);
             if (right <= left || bottom <= top) continue;
             // The framebuffer is rotated: screen x runs along its height, screen y against its width.
-            C3D_SetScissor(GPU_SCISSOR_NORMAL, static_cast<u32>(screenHeight - bottom), static_cast<u32>(screenWidth - right),
-                           static_cast<u32>(screenHeight - top), static_cast<u32>(screenWidth - left));
+            // Round outward: rounding in cuts the last row of pixels, such as the tails of y and p.
+            C3D_SetScissor(GPU_SCISSOR_NORMAL, static_cast<u32>(std::floor(screenHeight - bottom)), static_cast<u32>(std::floor(screenWidth - right)),
+                           static_cast<u32>(std::ceil(screenHeight - top)), static_cast<u32>(std::ceil(screenWidth - left)));
 
             auto* texture = reinterpret_cast<C3D_Tex*>(command.GetTexID());
             if (texture) C3D_TexBind(0, texture);

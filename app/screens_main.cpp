@@ -2,6 +2,7 @@
 #include <format>
 
 #include "app.hpp"
+#include "ftp_service.hpp"
 #include "i18n.hpp"
 #include "savetinker/file_saves.hpp"
 #include "savetinker/manifest.hpp"
@@ -70,6 +71,28 @@ void sortGames(std::vector<GameListRow>& rows, const std::string& mode) {
         std::ranges::stable_sort(rows, byName);
     }
 }
+
+std::string lowerAscii(std::string_view text) {
+    std::string out(text);
+    for (auto& c : out)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return out;
+}
+
+bool containsNoCase(std::string_view text, const std::string& lowerQuery) {
+    return lowerQuery.empty() || lowerAscii(text).find(lowerQuery) != std::string::npos;
+}
+
+// What a list shows: "all", a named group, or a platform id.
+struct ListFilter {
+    std::string query;
+    std::string show = "all";
+};
+
+struct FilterChoice {
+    std::string id;
+    std::string label;
+};
 
 bool gameRow(App& app, const TitleEntry& title, std::size_t installedEditors, std::size_t repoEditors) {
     const float height = ImGui::GetFontSize() * 3.4f;
@@ -157,6 +180,28 @@ public:
     }
 
 private:
+    // Search and a "Show" choice at the top of a list. Left/Right or A on Show steps through the choices.
+    void drawFilterRows(App& app, ListFilter& filter, const std::vector<FilterChoice>& choices, const std::string& searchHint) {
+        if (ui::row("##search", tr("Search"), filter.query.empty() ? searchHint : "\"" + filter.query + "\"",
+                    filter.query.empty() ? ui::color::TextDim : ui::color::Accent)
+                .activated) {
+            app.promptText({tr("Search"), filter.query, TextKind::Text, 64},
+                           [&filter](App&, std::string text) { filter.query = std::move(text); });
+        }
+        std::size_t index = 0;
+        for (std::size_t i = 0; i < choices.size(); ++i)
+            if (choices[i].id == filter.show) index = i;
+        const auto result = ui::row("##show", tr("Show"), ui::stepper(choices[index].label),
+                                    index ? ui::color::Accent : ui::color::TextDim);
+        const int step = ui::horizontalInput(result.id, result.focused);
+        if (step || result.activated) {
+            const auto count = static_cast<std::ptrdiff_t>(choices.size());
+            const auto next = (static_cast<std::ptrdiff_t>(index) + (step ? step : 1) + count) % count;
+            filter.show = choices[static_cast<std::size_t>(next)].id;
+        }
+        ImGui::Spacing();
+    }
+
     void switchTab(int delta) {
         tab_ = static_cast<Tab>((static_cast<int>(tab_) + delta + 4) % 4);
         tabChanged_ = true;
@@ -212,9 +257,17 @@ private:
             return;
         }
         const auto installedEditors = app.editors().list();
+        std::vector<FilterChoice> choices = {{"all", tr("All")}, {"editors", tr("With editors")}};
+        for (const auto& title : titles)
+            if (std::ranges::none_of(choices, [&](const FilterChoice& c) { return c.id == title.info.platform; }))
+                choices.push_back({title.info.platform, st::platformDisplayName(title.info.platform)});
+        drawFilterRows(app, gameFilter_, choices, tr("Name or title ID"));
+        const auto query = lowerAscii(gameFilter_.query);
         std::vector<GameListRow> rows;
         rows.reserve(titles.size());
         for (const auto& title : titles) {
+            if (!containsNoCase(title.info.name, query) && !containsNoCase(title.info.titleId, query)) continue;
+            if (gameFilter_.show != "all" && gameFilter_.show != "editors" && title.info.platform != gameFilter_.show) continue;
             const auto& platform = title.info.platform;
             const auto& titleId = title.info.titleId;
             const auto installed = std::ranges::count_if(installedEditors, [&](const st::InstalledEditorInfo& editor) {
@@ -224,8 +277,10 @@ private:
             const auto inRepos = std::ranges::count_if(app.catalog().findEditors(platform, titleId), [&](const st::EditorMatch& match) {
                 return !match.editor->findGame(platform, titleId)->generic();
             });
+            if (gameFilter_.show == "editors" && installed == 0) continue;
             rows.push_back({&title, static_cast<std::size_t>(installed), static_cast<std::size_t>(inRepos)});
         }
+        if (rows.empty()) ui::dimText(tr("No games match."));
         sortGames(rows, app.settings().gameSort);
         for (const auto& row : rows)
             if (gameRow(app, *row.title, row.installed, row.inRepos)) app.push(makeGameScreen(row.title->info.titleId));
@@ -240,7 +295,28 @@ private:
             ui::emptyState(tr("No editors installed"), trf("Editor folder: {}", st::pathToUtf8(app.editors().root())));
             return;
         }
+        std::vector<FilterChoice> choices = {{"all", tr("All")}, {"games", tr("Game editors")}, {"generic", tr("Generic")}};
+        for (const auto& editor : editors)
+            for (const auto& platform : editor.manifest.platforms())
+                if (std::ranges::none_of(choices, [&](const FilterChoice& c) { return c.id == platform; }))
+                    choices.push_back({platform, st::platformDisplayName(platform)});
+        drawFilterRows(app, editorFilter_, choices, tr("Name or game"));
+        const auto query = lowerAscii(editorFilter_.query);
+        bool any = false;
         for (const auto& editor : editors) {
+            const auto& manifest = editor.manifest;
+            const auto& show = editorFilter_.show;
+            if (show == "games" && (manifest.library() || manifest.generic())) continue;
+            if (show == "generic" && !manifest.generic()) continue;
+            if (show != "all" && show != "games" && show != "generic" &&
+                (manifest.library() || !std::ranges::contains(manifest.platforms(), show)))
+                continue;
+            if (!query.empty() && !containsNoCase(manifest.name, query) && !containsNoCase(manifest.id, query) &&
+                std::ranges::none_of(manifest.games, [&](const st::GameTarget& game) {
+                    return containsNoCase(game.name, query) || containsNoCase(game.titleId, query);
+                }))
+                continue;
+            any = true;
             std::string platforms;
             for (const auto& platform : editor.manifest.platforms())
                 platforms += (platforms.empty() ? "" : ", ") + st::platformDisplayName(platform);
@@ -254,6 +330,7 @@ private:
                     .activated)
                 app.push(makeEditorDetailScreen(editor.manifest.id));
         }
+        if (!any) ui::dimText(tr("No editors match."));
         for (const auto& item : broken) {
             if (ui::row(st::pathToUtf8(item.directory).c_str(), st::pathToUtf8(item.directory.filename()), tr("Broken"), ui::color::Danger).activated)
                 app.showMessage(tr("Editor could not be loaded"), item.error);
@@ -509,7 +586,14 @@ private:
         }
 
         ui::sectionTitle(tr("FTP"));
-        if (ui::row("##ftp", tr("FTP server"), "", ui::color::Accent).activated) app.push(makeFtpScreen());
+        {
+            const auto& ftp = app.ftp();
+            const std::string state = !ftp.running() ? tr("Off")
+                                      : ftp.address().empty() ? tr("Running")
+                                                              : std::format("ftp://{}:{}", ftp.address(), ftp.server().port());
+            if (ui::row("##ftp", tr("FTP server"), state, ftp.running() ? ui::color::Success : ui::color::TextDim).activated)
+                app.push(makeFtpScreen());
+        }
 
         ui::sectionTitle(tr("Display"));
         {
@@ -597,6 +681,8 @@ private:
     }
 
     Tab tab_ = Tab::Games;
+    ListFilter gameFilter_;
+    ListFilter editorFilter_;
     bool tabChanged_ = false;
     std::vector<std::string> languages_;
 };
