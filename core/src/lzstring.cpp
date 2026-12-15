@@ -137,7 +137,9 @@ std::expected<std::string, std::string> lzDecompressFromBase64(std::string_view 
     }
     dictionary.push_back(w);
     result += w;
-    constexpr std::size_t kMaxOutput = 64u << 20;
+    // Dictionary entries grow with the output, so bound both together (in UTF-16 units: 64 MB).
+    constexpr std::size_t kMaxUnits = 32u << 20;
+    std::size_t dictionaryUnits = 0;
     while (true) {
         if (index > length) return std::unexpected("LZString data ends early");
         int code = readBits(numBits);
@@ -149,6 +151,7 @@ std::expected<std::string, std::string> lzDecompressFromBase64(std::string_view 
             return utf16ToUtf8(result);
         }
         if (enlargeIn == 0) {
+            if (numBits >= 30) return std::unexpected("corrupt LZString data");
             enlargeIn = 1 << numBits;
             ++numBits;
         }
@@ -156,8 +159,9 @@ std::expected<std::string, std::string> lzDecompressFromBase64(std::string_view 
         if (static_cast<std::size_t>(code) < dictionary.size()) entry = dictionary[code];
         else if (static_cast<std::size_t>(code) == dictionary.size()) entry = w + w[0];
         else return std::unexpected("corrupt LZString data");
+        dictionaryUnits += w.size() + 1;
+        if (result.size() + entry.size() + dictionaryUnits > kMaxUnits) return std::unexpected("LZString data too large");
         result += entry;
-        if (result.size() > kMaxOutput) return std::unexpected("LZString data too large");
         dictionary.push_back(w + entry[0]);
         --enlargeIn;
         w = std::move(entry);

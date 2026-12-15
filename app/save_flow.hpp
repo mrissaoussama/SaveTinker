@@ -18,15 +18,20 @@ struct SaveTarget {
 
 std::expected<st::Document, std::string> loadSave(App& app, const st::SaveInfo& save);
 
-std::expected<void, std::string> writeSave(App& app, SaveTarget& target, const st::Document& document, const std::string& reason);
+// Safe to call from a worker: it reads no settings and changes no app state. `backup` makes a backup first
+// (pruned to `keep`). Returns whether a backup was made.
+std::expected<bool, std::string> writeSave(App& app, const SaveTarget& target, const st::Document& document, const std::string& reason,
+                                           bool backup, std::size_t keep);
 
-// Runs writeSave as a background task so the progress popup animates while the save is written.
-// `onDone` runs on the main thread after a successful write.
+// writeSave as a background task. `onDone` runs on the main thread after a successful write.
+// `reason` is stored untranslated (see backupReasonLabel).
 void writeSaveAsync(App& app, SaveTarget& target, const st::Document& document, std::string reason, std::function<void(App&)> onDone);
 
-// `fields` lists the values edited on screen; the byte counts below them cover everything else.
-// With `onDiscard`, the popup is the unsaved-changes prompt shown when leaving: write and close, close without
-// writing, or stay.
+// Display text for a stored backup reason.
+std::string backupReasonLabel(const st::BackupRecord& record);
+
+// `fields`: values edited on screen; byte counts cover the rest. With `onDiscard` it is the
+// unsaved-changes prompt on leaving: write and close, close without writing, or stay.
 bool drawReviewChanges(App& app, const st::Document& document, const std::function<void()>& onConfirm,
                        const std::vector<st::FieldChange>& fields = {}, const std::function<void()>& onDiscard = {});
 

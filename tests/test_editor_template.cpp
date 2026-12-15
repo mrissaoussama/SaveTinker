@@ -57,7 +57,7 @@ TEST_CASE("generated editors compile, detect and edit the save") {
         CHECK_MESSAGE(issue.severity == st::ValidationIssue::Severity::Warning, issue.message);
 
     const std::string script(package.find("main.lua")->text());
-    CHECK(script.find("local data_1_bin = save:file(\"data/1.bin\")") != std::string::npos);
+    CHECK(script.find("local f_data_1_bin = save:file(\"data/1.bin\")") != std::string::npos);
 
     st::Document document;
     document.addFile("save.dat", sampleSave());
@@ -86,6 +86,23 @@ TEST_CASE("generated editors compile, detect and edit the save") {
     const auto gold = session.currentPage().nodes.front();
     REQUIRE(session.setValue(gold, std::int64_t{99}).has_value());
     CHECK(document.file("save.dat").read<std::uint32_t>(0x08) == 99);
+}
+
+TEST_CASE("file names that are Lua keywords or script names still compile") {
+    st::EditorTemplate draft;
+    draft.manifest = sampleTemplate().manifest;
+    for (const char* file : {"end", "save", "ui", "st", "page", "local", "1.bin"})
+        draft.fields.push_back({file, 0, "u8", std::string("v ") + file, "", false, 0, 0, false});
+    st::Document document;
+    for (const auto& field : draft.fields) document.addFile(field.file, st::Bytes{7});
+    const auto script = st::generateEditorScript(draft);
+    st::ScriptHost host(document, {}, [&](std::string_view) -> std::optional<std::string> { return script; });
+    REQUIRE(host.loadEntry().has_value());
+    st::EditorSession session(host);
+    auto dump = st::dumpUi(session);
+    REQUIRE_MESSAGE(dump.has_value(), (dump ? "" : dump.error()));
+    CHECK(dump->find("v end = 7") != std::string::npos);
+    CHECK(dump->find("v st = 7") != std::string::npos);
 }
 
 TEST_CASE("generated detect rejects other saves") {

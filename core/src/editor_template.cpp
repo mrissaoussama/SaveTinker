@@ -54,10 +54,10 @@ std::string luaString(std::string_view text) {
     return out + "\"";
 }
 
+// The prefix keeps names clear of Lua keywords ("end.dat") and of save, ui, page and st in the script.
 std::string identifierFor(std::string_view fileName) {
-    std::string name;
+    std::string name = "f_";
     for (unsigned char c : fileName) name += std::isalnum(c) ? static_cast<char>(std::tolower(c)) : '_';
-    if (name.empty() || std::isdigit(static_cast<unsigned char>(name.front()))) name = "file_" + name;
     return name;
 }
 

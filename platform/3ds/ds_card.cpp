@@ -85,15 +85,16 @@ std::uint32_t readId(bool infrared) {
     return (std::uint32_t{id[0]} << 16) | (std::uint32_t{id[1]} << 8) | id[2];
 }
 
-std::uint8_t readStatus(bool infrared) {
+std::optional<std::uint8_t> readStatus(bool infrared) {
     std::uint8_t status = 0xFF;
-    transfer(infrared, {kReadStatus}, &status, 1);
+    if (R_FAILED(transfer(infrared, {kReadStatus}, &status, 1))) return std::nullopt;
     return status;
 }
 
+// A failed status read counts as busy.
 bool waitWhileBusy(bool infrared) {
     for (int attempt = 0; attempt < 1000; ++attempt) {
-        if (!(readStatus(infrared) & kBusy)) return true;
+        if (auto status = readStatus(infrared); status && !(*status & kBusy)) return true;
         svcSleepThread(1'000'000);
     }
     return false;
@@ -108,16 +109,34 @@ Result readRange(Chip chip, std::uint32_t address, std::uint8_t* out, std::uint3
     return transfer(isInfrared(chip), addressed(chip, kRead, address, false), out, size);
 }
 
-// EEPROMs mirror their contents past their size, so a small chip reads the same data at 0 and at its size.
+constexpr std::uint32_t kProbeWindow = 0x1000;
+
+enum class Mirror { Yes, No, Unknown };
+
+// EEPROMs ignore address bits above their size, so a chip reads the same at 0 and at its size. Uniform data
+// (a blank chip) cannot tell either way.
+std::optional<Mirror> mirrored(Chip addressing, std::uint32_t size) {
+    std::vector<std::uint8_t> first(kProbeWindow), second(kProbeWindow);
+    if (R_FAILED(readRange(addressing, 0, first.data(), kProbeWindow)) ||
+        R_FAILED(readRange(addressing, size, second.data(), kProbeWindow)))
+        return std::nullopt;
+    if (std::ranges::all_of(first, [&](std::uint8_t b) { return b == first[0]; })) return Mirror::Unknown;
+    return first == second ? Mirror::Yes : Mirror::No;
+}
+
+// 128K chips take a 3-byte address and 8K/64K chips a 2-byte one. Sent 2-byte addresses, a 128K chip drops
+// the high bits and looks like an 8K chip, so it is checked first: it wraps at 0x20000 but not at 0x10000.
+// Fed 3-byte addresses, smaller chips read from a shifted offset and fail that test.
 std::optional<Chip> probeEeprom() {
-    std::array<std::uint8_t, 64> first{}, mirrored{};
-    for (const auto [chip, size] : {std::pair{Chip::Eeprom8K, 0x2000u}, std::pair{Chip::Eeprom64K, 0x10000u}}) {
-        if (R_FAILED(readRange(chip, 0, first.data(), first.size())) ||
-            R_FAILED(readRange(chip, size, mirrored.data(), mirrored.size())))
-            return std::nullopt;
-        if (first == mirrored) return chip;
-    }
-    return Chip::Eeprom128K;
+    const auto at128K = mirrored(Chip::Eeprom128K, 0x20000);
+    const auto at64K = mirrored(Chip::Eeprom128K, 0x10000);
+    if (!at128K || !at64K) return std::nullopt;
+    if (*at128K == Mirror::Yes && *at64K == Mirror::No) return Chip::Eeprom128K;
+    const auto at8K = mirrored(Chip::Eeprom8K, 0x2000);
+    if (!at8K) return std::nullopt;
+    if (*at8K == Mirror::Yes) return Chip::Eeprom8K;
+    // A blank chip falls through to 64K: its 2-byte addressing reads and writes 8K chips too (they mirror).
+    return Chip::Eeprom64K;
 }
 
 std::optional<std::pair<Chip, std::uint32_t>> flashSize(std::uint32_t id) {
@@ -156,17 +175,29 @@ std::optional<DsCard::Info> DsCard::detect() {
     info.gameCode.assign(reinterpret_cast<const char*>(header.data() + 0x0C), 4);
 
     const PxiSession session;
-    if (!session.ready()) return std::nullopt;
+    if (!session.ready()) {
+        info.error = "cannot reach the card slot (pxi:dev)";
+        return info;
+    }
     const std::uint32_t id = readId(false);
     if (id == kNoChip || id == 0) {
-        const std::uint8_t status = readStatus(false) & 0xFD;
-        if (status == 0xF0) info.chip = Chip::Eeprom512;
-        else if (status == 0x00) {
+        const auto status = readStatus(false);
+        if (!status) {
+            info.error = "cannot read the save chip status";
+            return info;
+        }
+        if ((*status & 0xFD) == 0xF0) {
+            info.chip = Chip::Eeprom512;
+        } else if ((*status & 0xFD) == 0x00) {
             auto chip = probeEeprom();
-            if (!chip) return std::nullopt;
+            if (!chip) {
+                info.error = "cannot read the save chip";
+                return info;
+            }
             info.chip = *chip;
         } else {
-            return std::nullopt;
+            info.error = std::format("unsupported save chip (status {:02X})", *status);
+            return info;
         }
         info.size = eepromSize(info.chip);
         return info;
@@ -179,11 +210,21 @@ std::optional<DsCard::Info> DsCard::detect() {
     // Infrared cartridges (game codes starting with 'I') answer only after an extra header byte.
     if (info.gameCode.starts_with('I')) {
         const std::uint32_t infraredId = readId(true);
+        if (infraredId == kNoChip || infraredId == 0) {
+            info.error = "cannot read the infrared save chip";
+            return info;
+        }
+        auto flash = flashSize(infraredId);
+        if (!flash) {
+            info.error = std::format("unsupported save chip (id {:06X})", infraredId);
+            return info;
+        }
         info.chip = Chip::FlashInfrared;
-        info.size = (infraredId == 0x204012 || infraredId == 0x621600) ? 0x40000u : 0x80000u;
+        info.size = flash->second;
         return info;
     }
-    return std::nullopt;
+    info.error = std::format("unsupported save chip (id {:06X})", id);
+    return info;
 }
 
 std::expected<Bytes, std::string> DsCard::read(const Info& card) {
@@ -202,21 +243,28 @@ std::expected<void, std::string> DsCard::write(const Info& card, ByteView data) 
     if (data.size() != card.size) return std::unexpected("the save must keep the cartridge's size");
     auto current = read(card);
     if (!current) return std::unexpected(current.error());
-    const PxiSession session;
-    if (!session.ready()) return std::unexpected("cannot reach the card slot (pxi:dev)");
-    const bool infrared = isInfrared(card.chip);
-    const std::uint32_t page = pageSize(card.chip);
-    const bool flash = card.chip == Chip::Flash || card.chip == Chip::FlashInfrared;
-    for (std::uint32_t address = 0; address < card.size; address += page) {
-        if (std::memcmp(current->data() + address, data.data() + address, page) == 0) continue;
-        if (R_FAILED(transfer(infrared, {kWriteEnable}, nullptr, 0)))
-            return std::unexpected(std::format("write enable failed at 0x{:X}", address));
-        const auto command = addressed(card.chip, flash ? kFlashPageWrite : kWrite, address, true);
-        if (const Result rc = transfer(infrared, command, nullptr, 0, data.data() + address, page); R_FAILED(rc))
-            return std::unexpected(std::format("cartridge write failed at 0x{:X} (0x{:08X})", address, static_cast<std::uint32_t>(rc)));
-        if (card.chip == Chip::Eeprom512) svcSleepThread(10'000'000);
-        else if (!waitWhileBusy(infrared)) return std::unexpected(std::format("cartridge stayed busy at 0x{:X}", address));
+    {
+        const PxiSession session;
+        if (!session.ready()) return std::unexpected("cannot reach the card slot (pxi:dev)");
+        const bool infrared = isInfrared(card.chip);
+        const std::uint32_t page = pageSize(card.chip);
+        const bool flash = card.chip == Chip::Flash || card.chip == Chip::FlashInfrared;
+        for (std::uint32_t address = 0; address < card.size; address += page) {
+            if (std::memcmp(current->data() + address, data.data() + address, page) == 0) continue;
+            if (R_FAILED(transfer(infrared, {kWriteEnable}, nullptr, 0)))
+                return std::unexpected(std::format("write enable failed at 0x{:X}", address));
+            const auto command = addressed(card.chip, flash ? kFlashPageWrite : kWrite, address, true);
+            if (const Result rc = transfer(infrared, command, nullptr, 0, data.data() + address, page); R_FAILED(rc))
+                return std::unexpected(std::format("cartridge write failed at 0x{:X} (0x{:08X})", address, static_cast<std::uint32_t>(rc)));
+            if (card.chip == Chip::Eeprom512) svcSleepThread(10'000'000);
+            else if (!waitWhileBusy(infrared)) return std::unexpected(std::format("cartridge stayed busy at 0x{:X}", address));
+        }
     }
+    auto written = read(card);
+    if (!written) return std::unexpected(written.error());
+    const auto mismatch = std::ranges::mismatch(*written, data);
+    if (mismatch.in1 != written->end())
+        return std::unexpected(std::format("verify failed at 0x{:X}", mismatch.in1 - written->begin()));
     return {};
 }
 

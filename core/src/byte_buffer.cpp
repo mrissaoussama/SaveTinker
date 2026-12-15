@@ -113,6 +113,9 @@ std::u16string utf8ToUtf16(std::string_view utf8) {
             if ((next & 0xC0) != 0x80) throw std::invalid_argument("invalid UTF-8");
             codePoint = (codePoint << 6) | (next & 0x3F);
         }
+        static constexpr char32_t kMinForLength[] = {0, 0x80, 0x800, 0x10000};
+        if (codePoint < kMinForLength[extra]) throw std::invalid_argument("overlong UTF-8");
+        if (codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) throw std::invalid_argument("invalid UTF-8");
         i += extra + 1;
         if (codePoint >= 0x10000) {
             codePoint -= 0x10000;

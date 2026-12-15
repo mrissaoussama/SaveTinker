@@ -65,4 +65,5 @@ TEST_CASE("PBKDF2 matches RFC 6070 and RFC 7914") {
     CHECK(toHex(*st::pbkdf2(st::HashKind::Sha256, test::viewOf("passwd"), test::viewOf("salt"), 1, 64)) ==
           "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783");
     CHECK_FALSE(st::pbkdf2(st::HashKind::Sha1, {}, {}, 0, 16).has_value());
+    CHECK_FALSE(st::pbkdf2(st::HashKind::Sha1, {}, {}, 1000000, 1024).has_value());
 }

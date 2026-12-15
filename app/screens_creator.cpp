@@ -54,12 +54,12 @@ std::string describeField(const st::TemplateField& field) {
 
 std::string previewValue(const st::TemplateField& field, const st::Bytes& content) {
     const st::ByteBuffer buffer(content);
-    if (field.offset + st::templateFieldSize(field) > buffer.size()) return tr("past the end of the file");
+    if (field.offset + st::templateFieldSize(field) > buffer.size()) return tr("Past the end of the file");
     const auto endian = field.bigEndian ? st::Endian::Big : st::Endian::Little;
     const auto offset = static_cast<std::size_t>(field.offset);
     const auto& type = field.type;
     try {
-        if (type == "bit") return ((buffer.bytes()[offset] >> field.bit) & 1) ? "on" : "off";
+        if (type == "bit") return ((buffer.bytes()[offset] >> field.bit) & 1) ? tr("on") : tr("off");
         if (type == "utf8") return "\"" + buffer.readUtf8(offset, field.length) + "\"";
         if (type == "utf16") return "\"" + buffer.readUtf16(offset, field.length, endian) + "\"";
         if (type == "f32") return std::format("{:.6g}", buffer.readFloat(offset, endian));
@@ -155,7 +155,7 @@ private:
     void save(App& app) {
         if (auto problem = st::validateTemplateField(field_); !problem.empty()) return app.toast(problem, true);
         if (field_.offset + st::templateFieldSize(field_) > content_.size())
-            return app.toast(tr("The field does not fit in the file"), true);
+            return app.toast(tr("Field does not fit in the file"), true);
         auto& draft = editorDraft(app, titleId_);
         if (index_ && *index_ < draft.fields.size()) draft.fields[*index_] = field_;
         else draft.fields.push_back(field_);
@@ -183,8 +183,7 @@ public:
     void draw(App& app) override {
         auto& draft = editorDraft(app, titleId_);
         auto& manifest = draft.manifest;
-        ui::wrappedText(tr("Mark fields in the hex editor (Y menu)."),
-                        ui::color::TextDim);
+        ui::wrappedText(tr("Mark fields in the hex editor (Y menu)."), ui::color::TextDim);
 
         ui::sectionTitle(tr("Editor"));
         if (ui::row("##name", tr("Name"), manifest.name).activated)
@@ -212,7 +211,7 @@ public:
                 draft.detectFile.clear();
                 draft.magic.clear();
                 storeEditorDraft(app, titleId_);
-            });
+            }, true);
         }
 
         ui::sectionTitle(trf("Fields ({})", draft.fields.size()));
@@ -241,7 +240,7 @@ public:
             app.confirm(tr("Discard the draft?"), tr("All marked fields are removed."), tr("Discard"), [this](App& app) {
                 discardEditorDraft(app, titleId_);
                 app.pop();
-            });
+            }, true);
     }
 
 private:
@@ -263,13 +262,13 @@ private:
     static std::optional<st::EditorPackage> buildPackage(App& app, const st::EditorTemplate& draft) {
         auto manifest = st::parseManifest(st::manifestToJson(draft.manifest));
         if (!manifest) {
-            app.showMessage(tr("Editor details are not valid"), manifest.error());
+            app.showMessage(tr("Invalid editor details"), manifest.error());
             return std::nullopt;
         }
         st::EditorPackage package{std::move(*manifest), st::generateEditorFiles(draft)};
         for (const auto& issue : st::validatePackage(package)) {
             if (issue.severity != st::ValidationIssue::Severity::Error) continue;
-            app.showMessage(tr("The generated editor has a problem"), issue.file + ": " + issue.message);
+            app.showMessage(tr("Generated editor is invalid"), issue.file + ": " + issue.message);
             return std::nullopt;
         }
         return package;
@@ -285,9 +284,8 @@ private:
             app.toast(trf("{} installed", installed->manifest.name));
         };
         if (auto existing = app.editors().find(draft.manifest.id)) {
-            app.confirm(tr("Replace the installed editor?"), trf("Replaces {} v{}.",
-                                                                 existing->manifest.name, existing->manifest.version),
-                        tr("Replace"), std::move(doInstall));
+            app.confirm(tr("Replace the installed editor?"), trf("Replaces {} v{}.", existing->manifest.name, existing->manifest.version),
+                        tr("Replace"), std::move(doInstall), true);
             return;
         }
         doInstall(app);
@@ -305,7 +303,7 @@ st::EditorTemplate& editorDraft(App& app, const std::string& titleId) {
     if (stream) {
         auto loaded = st::templateFromJson(std::string(std::istreambuf_iterator<char>(stream), {}));
         if (loaded) draft = std::move(*loaded);
-        else app.toast(trf("The saved editor draft could not be read: {}", loaded.error()), true);
+        else app.toast(trf("Cannot read the editor draft: {}", loaded.error()), true);
     }
     return drafts[titleId] = std::move(draft);
 }

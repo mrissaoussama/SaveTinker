@@ -65,6 +65,7 @@ function es3.encode(text, password, options)
     if not password then return data end
     local pad = 16 - #data % 16
     local bytes = {}
+    -- A save file needs no unpredictable IV, so math.random is enough.
     for i = 1, 16 do bytes[i] = string.char(math.random(0, 255)) end
     local iv = table.concat(bytes)
     return iv .. st.crypto.aes_encrypt("cbc", key(password, iv), data .. string.rep(string.char(pad), pad), iv)

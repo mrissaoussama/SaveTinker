@@ -1,5 +1,6 @@
 #include "savetinker/version.hpp"
 
+#include <algorithm>
 #include <charconv>
 
 namespace st {
@@ -12,6 +13,31 @@ std::string_view trim(std::string_view text) {
     return text;
 }
 
+bool isNumeric(std::string_view id) {
+    return !id.empty() && std::ranges::all_of(id, [](unsigned char c) { return c >= '0' && c <= '9'; });
+}
+
+// Semver pre-release order: dot-separated identifiers, numbers compared by value and below words.
+std::strong_ordering comparePreRelease(std::string_view a, std::string_view b) {
+    while (true) {
+        if (a.empty() || b.empty()) return !a.empty() <=> !b.empty();
+        const auto aEnd = std::min(a.find('.'), a.size());
+        const auto bEnd = std::min(b.find('.'), b.size());
+        std::string_view x = a.substr(0, aEnd), y = b.substr(0, bEnd);
+        const bool xNumber = isNumeric(x), yNumber = isNumeric(y);
+        if (xNumber != yNumber) return xNumber ? std::strong_ordering::less : std::strong_ordering::greater;
+        if (xNumber) {
+            // Compared as digit strings so long numbers cannot overflow.
+            while (x.size() > 1 && x.front() == '0') x.remove_prefix(1);
+            while (y.size() > 1 && y.front() == '0') y.remove_prefix(1);
+            if (auto order = x.size() <=> y.size(); order != 0) return order;
+        }
+        if (auto order = x.compare(y) <=> 0; order != 0) return order;
+        a.remove_prefix(std::min(aEnd + 1, a.size()));
+        b.remove_prefix(std::min(bEnd + 1, b.size()));
+    }
+}
+
 }
 
 std::optional<Version> Version::parse(std::string_view text) {
@@ -19,12 +45,20 @@ std::optional<Version> Version::parse(std::string_view text) {
     if (!text.empty() && (text.front() == 'v' || text.front() == 'V')) text.remove_prefix(1);
     if (text.empty()) return std::nullopt;
 
+    // Build metadata ("+build.5") takes no part in comparison.
+    if (auto plus = text.find('+'); plus != std::string_view::npos) {
+        if (plus + 1 == text.size()) return std::nullopt;
+        text = text.substr(0, plus);
+    }
+
     Version version;
     if (auto dash = text.find('-'); dash != std::string_view::npos) {
         version.preRelease = std::string(text.substr(dash + 1));
         text = text.substr(0, dash);
-        if (version.preRelease.empty()) return std::nullopt;
+        const auto& tag = version.preRelease;
+        if (tag.empty() || tag.front() == '.' || tag.back() == '.' || tag.find("..") != std::string::npos) return std::nullopt;
     }
+    if (text.empty()) return std::nullopt;
 
     while (true) {
         const auto dot = text.find('.');
@@ -58,7 +92,7 @@ std::strong_ordering Version::operator<=>(const Version& other) const {
     }
     if (preRelease.empty() != other.preRelease.empty())
         return preRelease.empty() ? std::strong_ordering::greater : std::strong_ordering::less;
-    return preRelease <=> other.preRelease;
+    return comparePreRelease(preRelease, other.preRelease);
 }
 
 bool versionMatches(std::string_view pattern, std::string_view versionText) {

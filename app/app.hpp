@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "savetinker/backup.hpp"
@@ -51,7 +52,12 @@ struct TitleEntry {
 struct Progress {
     std::atomic<std::uint64_t> done{0};
     std::atomic<std::uint64_t> total{0};
+    // Counts items (saves) instead of bytes.
+    std::atomic<bool> items{false};
 };
+
+// ASCII case-insensitive order, for names.
+bool lessNoCase(std::string_view a, std::string_view b);
 
 class App {
 public:
@@ -89,7 +95,9 @@ public:
     bool busy() const { return task_.has_value(); }
 
     void promptText(TextRequest request, std::function<void(App&, std::string)> onDone);
-    void confirm(std::string title, std::string message, std::string confirmLabel, std::function<void(App&)> onConfirm);
+    // `destructive`: the confirm button is red and Cancel has the focus.
+    void confirm(std::string title, std::string message, std::string confirmLabel, std::function<void(App&)> onConfirm,
+                 bool destructive = false);
     void choose(std::string title, std::string message, std::vector<std::pair<std::string, std::function<void(App&)>>> choices);
     void showMessage(std::string title, std::string message);
     void toast(std::string text, bool error = false);
@@ -141,7 +149,8 @@ private:
         std::string confirmLabel;
         std::function<void(App&)> onConfirm;
         bool opened = false;
-        std::vector<std::pair<std::string, std::function<void(App&)>>> choices;
+        bool destructive = false;
+        std::vector<std::pair<std::string, std::function<void(App&)>>> choices{};
     };
     struct Toast {
         std::string text;

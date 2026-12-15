@@ -53,10 +53,10 @@ RowResult row(const char* id, const std::string& label, const std::string& value
               bool selected = false, float height = 0.0f);
 
 RowResult wrappedRow(const char* id, const std::string& label, bool selected, int maxLines);
-// Draws one line clipped to `width`; with `scroll`, text that does not fit pans so all of it can be read.
-// `text` when the font can draw every character of it, else `fallback` (the 3DS font lacks some symbols).
+// `text` when the font can draw all of it, else `fallback` (the 3DS font lacks some symbols).
 const char* glyph(const char* text, const char* fallback);
 
+// Draws one line clipped to `width`; with `scroll`, overflowing text pans back and forth.
 void drawScrollingText(ImDrawList* draw, const std::string& text, ImVec2 position, float width, float top, float bottom, ImU32 color,
                        bool scroll);
 
@@ -69,6 +69,7 @@ void emptyState(const std::string& title, const std::string& detail = {});
 void iconTile(const Texture& texture, const std::string& name, float size);
 void qrCode(const std::string& text, float size);
 bool primaryButton(const char* label, float width = 0.0f);
+bool dangerButton(const char* label, float width = 0.0f);
 void progressBar(float fraction, const std::string& overlay);
 std::string formatSize(std::uint64_t bytes);
 std::string stepper(const std::string& text);

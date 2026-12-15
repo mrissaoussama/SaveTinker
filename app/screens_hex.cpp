@@ -7,6 +7,7 @@
 #include "i18n.hpp"
 #include "save_flow.hpp"
 #include "savetinker/checksum.hpp"
+#include "savetinker/file_saves.hpp"
 #include "ui.hpp"
 
 namespace app {
@@ -20,14 +21,6 @@ public:
     HexScreen(App& app, st::SaveInfo save) : target_{std::move(save), {}} {
         const auto* title = app.findTitle(target_.save.titleId);
         target_.titleName = title ? title->info.name : target_.save.titleId;
-        auto document = loadSave(app, target_.save);
-        if (!document) {
-            error_ = document.error();
-            return;
-        }
-        document_ = std::make_unique<st::Document>(std::move(*document));
-        files_ = document_->fileNames();
-        if (files_.empty()) error_ = tr("This save contains no files.");
     }
 
     std::string title() const override { return tr("Hex editor"); }
@@ -52,13 +45,19 @@ public:
             ui::emptyState(tr("Cannot open the save"), error_);
             return;
         }
+        if (!document_) {
+            ui::emptyState(tr("Loading..."));
+            if (!loading_ && !app.busy()) startLoad(app);
+            return;
+        }
         const auto& buffer = document_->file(file());
         if (!app.modalOpen()) handleInput(app, buffer.size());
         collectMarkedFields(app);
 
-        ui::dimText(std::format("{}   {}   {} of {}", file(), ui::formatSize(buffer.size()),
-                                fileIndex_ + 1, files_.size()) +
-                    (compare_ ? trf("   comparing with backup: {} differences", differences_.size()) : ""));
+        std::string status = file() + "   " + ui::formatSize(buffer.size());
+        if (files_.size() > 1) status += "   " + trf("{} of {}", fileIndex_ + 1, files_.size());
+        if (compare_) status += "   " + trf("{} differences from backup", differences_.size());
+        ui::dimText(status);
 
         const float inspectorWidth = ImGui::GetFontSize() * 13;
         ImGui::BeginChild("##grid", ImVec2(ImGui::GetContentRegionAvail().x - inspectorWidth, 0), ImGuiChildFlags_None,
@@ -81,6 +80,31 @@ public:
     }
 
 private:
+    void startLoad(App& app) {
+        loading_ = true;
+        app.runTask(tr("Opening save"), [&app, save = target_.save, self = this, alive = std::weak_ptr<bool>(alive_)](Progress&)
+                                            -> std::function<void(App&)> {
+            auto loaded = loadSave(app, save);
+            std::shared_ptr<st::Document> document;
+            std::string error;
+            if (loaded) document = std::make_shared<st::Document>(std::move(*loaded));
+            else error = loaded.error();
+            return [self, alive, document, error](App&) {
+                if (alive.expired()) return;
+                if (!document) {
+                    self->error_ = error;
+                    return;
+                }
+                self->files_ = document->fileNames();
+                if (self->files_.empty()) {
+                    self->error_ = tr("This save has no files.");
+                    return;
+                }
+                self->document_ = std::make_unique<st::Document>(std::move(*document));
+            };
+        });
+    }
+
     const std::string& file() const { return files_[fileIndex_]; }
 
     void handleInput(App& app, std::size_t size) {
@@ -200,9 +224,9 @@ private:
             const auto value = buffer.bytes()[i];
             preview += value >= 0x20 && value < 0x7F ? static_cast<char>(value) : '.';
         }
-        line("text", preview);
+        line(trc("text"), preview);
         if (compare_ && cursor_ < compare_->size())
-            line("backup", std::format("{:02X}", (*compare_)[cursor_]));
+            line(trc("backup"), std::format("{:02X}", (*compare_)[cursor_]));
     }
 
     void drawMenu(App& app) {
@@ -215,11 +239,14 @@ private:
             if (chosen) ImGui::CloseCurrentPopup();
             return chosen;
         };
+        // Old 3DS/2DS have no ZL/ZR.
+        if (item("##undo", tr("Undo")) && document_->undo()) refreshDifferences();
+        if (item("##redo", tr("Redo")) && document_->redo()) refreshDifferences();
         if (item("##goto", tr("Go to offset"))) {
             app.promptText({tr("Offset (hex)"), std::format("{:X}", cursor_), TextKind::Hex, 16}, [this](App& app, std::string text) {
                 try {
                     const auto offset = std::stoull(text, nullptr, 16);
-                    if (offset >= document_->file(file()).size()) return app.toast(tr("Offset is past the end of the file"), true);
+                    if (offset >= document_->file(file()).size()) return app.toast(tr("Past the end of the file"), true);
                     cursor_ = offset;
                     followCursor_ = true;
                 } catch (const std::exception&) {
@@ -236,7 +263,7 @@ private:
             differences_.clear();
         }
         if (item("##mark", tr("Mark field here"))) markField(app);
-        if (item("##signature", tr("Use bytes here as save signature"))) useAsSignature(app);
+        if (item("##signature", tr("Use as save signature"))) useAsSignature(app);
         if (item("##draft", tr("Editor creator"), trf("{} fields", editorDraft(app, target_.save.titleId).fields.size())))
             app.push(makeDraftScreen(target_.save.titleId));
         if (item("##compare", tr("Compare with latest backup"))) compareWithBackup(app);
@@ -297,14 +324,14 @@ private:
     void editAtCursor(App& app) {
         const auto& buffer = document_->file(file());
         if (cursor_ >= buffer.size()) return;
-        app.promptText({trf("Bytes at 0x{:X} (hex, several allowed)", cursor_), std::format("{:02X}", buffer.bytes()[cursor_]),
+        app.promptText({trf("Bytes at 0x{:X} (hex)", cursor_), std::format("{:02X}", buffer.bytes()[cursor_]),
                         TextKind::Hex, 64},
                        [this](App& app, std::string text) {
                            try {
                                const auto bytes = st::fromHex(text);
                                if (bytes.empty()) return;
                                if (cursor_ + bytes.size() > document_->file(file()).size())
-                                   return app.toast(tr("Not enough room before the end of the file"), true);
+                                   return app.toast(tr("Past the end of the file"), true);
                                document_->beginTransaction(trf("Bytes at 0x{:X}", cursor_));
                                document_->write(file(), cursor_, bytes);
                                document_->commitTransaction();
@@ -342,13 +369,23 @@ private:
 
     void compareWithBackup(App& app) {
         const auto records = app.backups().list(target_.save.titleId, target_.save.slotName());
-        if (records.empty()) return app.toast(tr("This save has no backups yet"), true);
-        const auto path = records.front().directory / "files" / file();
-        std::ifstream stream(path, std::ios::binary);
-        if (!stream) return app.toast(trf("The latest backup does not contain {}", file()), true);
-        compare_ = st::Bytes(std::istreambuf_iterator<char>(stream), {});
-        refreshDifferences();
-        app.toast(trf("{} differences from {}", differences_.size(), records.front().createdAt));
+        if (records.empty()) return app.toast(tr("No backups yet"), true);
+        const auto path = records.front().directory / "files" / st::pathFromUtf8(file());
+        const auto view = document_->file(file()).view();
+        st::Bytes current(view.begin(), view.end());
+        app.runTask(tr("Comparing"), [path, current = std::move(current), name = file(), createdAt = records.front().createdAt, self = this,
+                                      alive = std::weak_ptr<bool>(alive_)](Progress&) -> std::function<void(App&)> {
+            std::ifstream stream(path, std::ios::binary);
+            if (!stream) return [name](App& app) { app.toast(trf("Latest backup has no {}", name), true); };
+            auto backup = std::make_shared<st::Bytes>(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+            auto differences = std::make_shared<std::vector<st::ByteRange>>(st::diffBytes(current, *backup));
+            return [self, alive, backup, differences, name, createdAt](App& app) {
+                if (alive.expired() || self->file() != name) return;
+                self->compare_ = std::move(*backup);
+                self->differences_ = std::move(*differences);
+                app.toast(trf("{} differences from {}", self->differences_.size(), createdAt));
+            };
+        });
     }
 
     void refreshDifferences() {
@@ -374,7 +411,7 @@ private:
     }
 
     void write(App& app, bool closeAfter) {
-        writeSaveAsync(app, target_, *document_, tr("before hex edit"), [this, closeAfter](App& app) {
+        writeSaveAsync(app, target_, *document_, "before hex edit", [this, closeAfter](App& app) {
             document_->markSaved();
             if (closeAfter) app.pop();
         });
@@ -382,6 +419,8 @@ private:
 
     SaveTarget target_;
     std::unique_ptr<st::Document> document_;
+    bool loading_ = false;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  // finishers check it after the screen may be gone
     std::vector<std::string> files_;
     std::size_t fileIndex_ = 0;
     std::size_t cursor_ = 0;

@@ -40,6 +40,38 @@ double now() {
     return ImGui::GetTime();
 }
 
+struct PromptState {
+    std::string* text;
+    std::size_t maxLength;
+};
+
+std::size_t utf8Length(const char* text, int bytes) {
+    std::size_t count = 0;
+    for (int i = 0; i < bytes; ++i) count += (static_cast<unsigned char>(text[i]) & 0xC0) != 0x80;
+    return count;
+}
+
+int promptCallback(ImGuiInputTextCallbackData* data) {
+    auto* state = static_cast<PromptState*>(data->UserData);
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        state->text->resize(static_cast<std::size_t>(data->BufTextLen));
+        data->Buf = state->text->data();
+    } else if (data->EventFlag == ImGuiInputTextFlags_CallbackEdit && state->maxLength &&
+               utf8Length(data->Buf, data->BufTextLen) > state->maxLength) {
+        int end = 0;
+        for (std::size_t chars = 0; end < data->BufTextLen; ++end) {
+            if ((static_cast<unsigned char>(data->Buf[end]) & 0xC0) != 0x80 && chars++ == state->maxLength) break;
+        }
+        data->DeleteChars(end, data->BufTextLen - end);
+    }
+    return 0;
+}
+
+}
+
+bool lessNoCase(std::string_view a, std::string_view b) {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    return std::ranges::lexicographical_compare(a, b, {}, lower, lower);
 }
 
 App::App(System& system, bool consoleGlyphs)
@@ -116,7 +148,11 @@ void App::reloadTitles() {
         if (entry.info.name.empty()) entry.info.name = id;
         titles_.push_back(std::move(entry));
     }
-    std::ranges::sort(titles_, [](const TitleEntry& a, const TitleEntry& b) { return a.info.name < b.info.name; });
+    std::ranges::sort(titles_, [](const TitleEntry& a, const TitleEntry& b) {
+        if (lessNoCase(a.info.name, b.info.name)) return true;
+        if (lessNoCase(b.info.name, a.info.name)) return false;
+        return a.info.titleId < b.info.titleId;
+    });
 }
 
 const TitleEntry* App::findTitle(const std::string& titleId) const {
@@ -135,11 +171,11 @@ std::string App::saveLabel(const st::SaveInfo& save) const {
     case st::SaveKind::Account: return userName(save.userId);
     case st::SaveKind::Device: return tr("Device (shared)");
     case st::SaveKind::Bcat: return tr("BCAT data");
-    case st::SaveKind::Cache: return tr("Cache");
+    case st::SaveKind::Cache: return save.saveDataIndex > 0 ? trf("Cache {}", save.saveDataIndex) : tr("Cache");
     case st::SaveKind::System: return tr("System");
     case st::SaveKind::ExtData: return tr("Extra data");
     case st::SaveKind::DsCard: return tr("DS cartridge");
-    case st::SaveKind::File: return save.path.filename().string();
+    case st::SaveKind::File: return st::pathToUtf8(save.path.filename());
     }
     return tr("Save");
 }
@@ -147,7 +183,7 @@ std::string App::saveLabel(const st::SaveInfo& save) const {
 void App::applySaveFolders() {
     std::vector<std::filesystem::path> folders;
     for (const auto& folder : settings_.saveFolders.empty() ? system_.defaultSaveFolders() : settings_.saveFolders)
-        folders.emplace_back(folder);
+        folders.push_back(st::pathFromUtf8(folder));
     folders.push_back(platform_->dataRoot() / "saves");
     auto& files = static_cast<st::FileSavePlatform&>(*platform_);
     files.setFolders(std::move(folders));
@@ -200,7 +236,7 @@ void App::addSaveLocation(const std::filesystem::path& path) {
         toast(tr("That save is already added"), true);
         return;
     }
-    toast(tr("Added ") + location.name);
+    toast(trf("Added {}", location.name));
     locations.push_back(std::move(location));
     saveSettings();
     applySaveFolders();
@@ -236,7 +272,7 @@ void App::replaceTop(std::unique_ptr<Screen> screen) {
 
 void App::runTask(std::string label, std::function<std::function<void(App&)>(Progress&)> work) {
     if (task_) {
-        toast(tr("Another task is still running"), true);
+        toast(tr("Another task is running"), true);
         return;
     }
     auto progress = std::make_shared<Progress>();
@@ -245,7 +281,7 @@ void App::runTask(std::string label, std::function<std::function<void(App&)>(Pro
             return work(*progress);
         } catch (const std::exception& error) {
             std::string message = error.what();
-            return [message](App& app) { app.showMessage(tr("Something went wrong"), message); };
+            return [message](App& app) { app.showMessage(tr("Error"), message); };
         }
     });
     task_ = Task{std::move(label), std::move(progress), std::move(future)};
@@ -259,8 +295,10 @@ void App::promptText(TextRequest request, std::function<void(App&, std::string)>
     prompt_ = Prompt{request, std::move(onDone), request.initial};
 }
 
-void App::confirm(std::string title, std::string message, std::string confirmLabel, std::function<void(App&)> onConfirm) {
+void App::confirm(std::string title, std::string message, std::string confirmLabel, std::function<void(App&)> onConfirm,
+                  bool destructive) {
     dialog_ = Dialog{std::move(title), std::move(message), std::move(confirmLabel), std::move(onConfirm)};
+    dialog_->destructive = destructive;
 }
 
 void App::choose(std::string title, std::string message, std::vector<std::pair<std::string, std::function<void(App&)>>> choices) {
@@ -289,14 +327,20 @@ void App::refreshRepos(bool notify) {
             app.catalog_ = std::move(fresh);
             app.repoStatuses_ = std::move(statuses);
             const auto failed = std::ranges::count_if(app.repoStatuses_, [](const st::RepoStatus& s) { return !s.error.empty(); });
-            if (notify) app.toast(failed ? trf("{} repositories could not be reached", failed) : tr("Repositories updated"), failed > 0);
+            if (notify) app.toast(failed ? trf("{} repositories unreachable", failed) : tr("Repositories updated"), failed > 0);
         };
     });
 }
 
 void App::checkAppUpdate(bool silent) {
     runTask(tr("Checking for updates"), [this, silent](Progress&) -> std::function<void(App&)> {
-        auto result = updater_.check();
+        decltype(updater_.check()) result;
+        try {
+            result = updater_.check();
+        } catch (const std::exception&) {
+            if (silent) return nullptr;  // a start-up check stays quiet
+            throw;
+        }
         return [result = std::move(result), silent](App& app) {
             if (!result) {
                 if (!silent) app.showMessage(tr("Update check failed"), result.error());
@@ -309,7 +353,7 @@ void App::checkAppUpdate(bool silent) {
             const auto release = **result;
             if (silent && release.version == app.settings().skippedVersion) return;
             app.confirm(trf("Update available: {}", release.version),
-                        release.notes.empty() ? tr("A new version is available.") : release.notes, tr("Install"),
+                        release.notes.empty() ? tr("New version available.") : release.notes, tr("Install"),
                         [release](App& app) {
                             app.runTask(tr("Downloading update"), [&app, release](Progress& progress) -> std::function<void(App&)> {
                                 auto installed = app.updater().install(release, app.system().appPath(),
@@ -323,7 +367,7 @@ void App::checkAppUpdate(bool silent) {
                                         return;
                                     }
                                     app.system().requestRestart();
-                                    app.showMessage(tr("Update installed"), tr("Restart SaveTinker to use the new version."));
+                                    app.showMessage(tr("Update installed"), tr("Restart SaveTinker to finish."));
                                 };
                             });
                         });
@@ -426,7 +470,7 @@ void App::frame() {
         screens_.back()->draw(*this);
     } catch (const std::exception& error) {
         if (screens_.size() > 1) pop();
-        showMessage(tr("Something went wrong"), error.what());
+        showMessage(tr("Error"), error.what());
     }
 
     if (!modalOpen()) handleBack();
@@ -560,12 +604,13 @@ void App::drawTask() {
     ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 22, 0));
     if (ImGui::BeginPopupModal("##task", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(task_->label.c_str());
+        ImGui::TextWrapped("%s", task_->label.c_str());
         const auto total = task_->progress->total.load();
         const auto done = task_->progress->done.load();
         if (total > 0) {
             ui::progressBar(static_cast<float>(done) / static_cast<float>(total),
-                            ui::formatSize(done) + " / " + ui::formatSize(total));
+                            task_->progress->items ? std::format("{} / {}", done, total)
+                                                   : ui::formatSize(done) + " / " + ui::formatSize(total));
         } else {
             const float phase = static_cast<float>(std::fmod(ImGui::GetTime(), 1.2) / 1.2);
             ui::progressBar(-1.0f * phase, "");
@@ -584,17 +629,16 @@ void App::drawPrompt() {
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 26, 0));
     bool close = false;
     if (ImGui::BeginPopupModal("##prompt", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(prompt_->request.title.c_str());
+        ImGui::TextWrapped("%s", prompt_->request.title.c_str());
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(-1);
-        prompt_->buffer.reserve(std::max<std::size_t>(prompt_->buffer.size() + 1, 512));
-        ImGuiInputTextFlags flags = ImGuiInputTextFlags_EnterReturnsTrue;
+        ImGuiInputTextFlags flags = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize;
+        if (prompt_->request.maxLength) flags |= ImGuiInputTextFlags_CallbackEdit;
         if (prompt_->request.kind == TextKind::Hex) flags |= ImGuiInputTextFlags_CharsHexadecimal;
         if (prompt_->request.kind == TextKind::Number) flags |= ImGuiInputTextFlags_CharsScientific;
-        char buffer[1024];
-        std::snprintf(buffer, sizeof(buffer), "%s", prompt_->buffer.c_str());
-        const bool submitted = ImGui::InputText("##value", buffer, sizeof(buffer), flags);
-        prompt_->buffer = buffer;
+        PromptState state{&prompt_->buffer, prompt_->request.maxLength};
+        const bool submitted = ImGui::InputText("##value", prompt_->buffer.data(), prompt_->buffer.capacity() + 1, flags,
+                                                promptCallback, &state);
         if (submitted || ui::primaryButton(trc("OK"))) {
             auto onDone = std::move(prompt_->onDone);
             auto value = prompt_->buffer;
@@ -652,12 +696,14 @@ void App::drawDialog() {
             }
             if (ImGui::Button(trc("Cancel")) || (ui::pressed(ui::Button::B) && !ImGui::IsWindowAppearing())) done = true;
         } else if (dialog_->onConfirm) {
-            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-            if (ui::primaryButton(dialog_->confirmLabel.c_str())) {
+            const bool destructive = dialog_->destructive;
+            if (!destructive && ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            if (destructive ? ui::dangerButton(dialog_->confirmLabel.c_str()) : ui::primaryButton(dialog_->confirmLabel.c_str())) {
                 action = dialog_->onConfirm;
                 done = true;
             }
             ImGui::SameLine();
+            if (destructive && ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
             if (ImGui::Button(trc("Cancel")) || (ui::pressed(ui::Button::B) && !ImGui::IsWindowAppearing())) done = true;
         } else {
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -678,14 +724,16 @@ void App::drawToasts() {
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     float y = display.y - ImGui::GetFontSize() * 3.2f;
     auto* draw = ImGui::GetForegroundDrawList();
+    const float wrap = std::min(display.x * 0.8f, ImGui::GetFontSize() * 24);
     for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
-        const ImVec2 size = ImGui::CalcTextSize(it->text.c_str());
+        const ImVec2 size = ImGui::CalcTextSize(it->text.c_str(), nullptr, false, wrap);
         const float pad = ImGui::GetFontSize() * 0.6f;
         const ImVec2 max(display.x - pad, y);
         const ImVec2 min(max.x - size.x - pad * 2, max.y - size.y - pad * 1.4f);
         draw->AddRectFilled(min, max, ui::color::Panel, pad * 0.6f);
         draw->AddRect(min, max, it->error ? ui::color::Danger : ui::color::Accent, pad * 0.6f, 0, 2.0f);
-        draw->AddText(ImVec2(min.x + pad, min.y + pad * 0.7f), ui::color::Text, it->text.c_str());
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(min.x + pad, min.y + pad * 0.7f), ui::color::Text, it->text.c_str(),
+                      nullptr, wrap);
         y = min.y - pad * 0.5f;
     }
 }

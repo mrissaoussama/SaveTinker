@@ -160,6 +160,9 @@ std::expected<EditorManifest, std::string> parseManifest(std::string_view json) 
         manifest.source = optionalString(root, "source");
         manifest.updateUrl = optionalString(root, "update_url");
         manifest.entry = optionalString(root, "entry", "main.lua");
+        if (manifest.entry.empty() || manifest.entry.starts_with('/') || manifest.entry.find('\\') != std::string::npos ||
+            manifest.entry.find(':') != std::string::npos || manifest.entry.find("..") != std::string::npos)
+            return std::unexpected("\"entry\" must be a path inside the editor folder");
         manifest.icon = optionalString(root, "icon");
         if (!manifest.icon.empty() && (manifest.icon.starts_with('/') || manifest.icon.find("..") != std::string::npos))
             return std::unexpected("\"icon\" must be a path inside the editor folder");

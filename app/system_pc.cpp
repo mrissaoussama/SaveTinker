@@ -4,7 +4,16 @@
 
 #include "native_dialog.hpp"
 #include "pc_platform.hpp"
+#include "savetinker/file_saves.hpp"
 #include "system.hpp"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 namespace app {
 
@@ -21,7 +30,7 @@ public:
     }
 
     std::vector<std::string> defaultSaveFolders() const override {
-        return {(console_ / "gba").string(), (console_ / "nds").string()};
+        return {st::pathToUtf8(console_ / "gba"), st::pathToUtf8(console_ / "nds")};
     }
 
     bool loadFonts() override {
@@ -73,15 +82,31 @@ void prepareDemo(const fs::path& console) {
                  fs::copy_options::recursive | fs::copy_options::overwrite_existing, error);
 }
 
+// Arguments as paths. On Windows argv holds the ANSI code page, which loses characters outside it.
+std::vector<fs::path> commandLine(int argc, char** argv) {
+    std::vector<fs::path> arguments;
+#ifdef _WIN32
+    int count = 0;
+    if (wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
+        for (int i = 0; i < count; ++i) arguments.emplace_back(wide[i]);
+        LocalFree(wide);
+        return arguments;
+    }
+#endif
+    for (int i = 0; i < argc; ++i) arguments.emplace_back(argv[i]);
+    return arguments;
+}
+
 }
 
 std::unique_ptr<System> createSystem(int argc, char** argv) {
+    const auto arguments = commandLine(argc, argv);
     fs::path console = fs::current_path() / "console";
     bool demo = false;
     bool nativeDialogs = true;
-    for (int i = 1; i < argc; ++i) {
-        const std::string_view argument = argv[i];
-        if (argument == "--console" && i + 1 < argc) console = argv[++i];
+    for (std::size_t i = 1; i < arguments.size(); ++i) {
+        const auto& argument = arguments[i];
+        if (argument == "--console" && i + 1 < arguments.size()) console = arguments[++i];
         else if (argument == "--demo") demo = true;
         else if (argument == "--no-native-dialogs") nativeDialogs = false;
     }
@@ -89,7 +114,9 @@ std::unique_ptr<System> createSystem(int argc, char** argv) {
         console = fs::current_path() / "demo-console";
         prepareDemo(console);
     }
-    auto system = std::make_unique<PcSystem>(console, fs::absolute(argv[0]));
+    std::error_code error;
+    fs::path executable = arguments.empty() ? fs::path() : fs::absolute(arguments[0], error);
+    auto system = std::make_unique<PcSystem>(console, executable);
     if (!nativeDialogs) system->disableNativeDialogs();
     return system;
 }

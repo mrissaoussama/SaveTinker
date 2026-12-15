@@ -20,6 +20,17 @@ TEST_CASE("orders versions") {
     CHECK(*Version::parse("1.0") == *Version::parse("1.0.0"));
     CHECK(*Version::parse("1.0.0-beta") < *Version::parse("1.0.0"));
     CHECK(*Version::parse("1.0.0-alpha") < *Version::parse("1.0.0-beta"));
+    CHECK(*Version::parse("1.0.0-beta.10") > *Version::parse("1.0.0-beta.9"));
+    CHECK(*Version::parse("1.0.0-beta.2") < *Version::parse("1.0.0-beta.11"));
+    CHECK(*Version::parse("1.0.0-alpha") < *Version::parse("1.0.0-alpha.1"));
+    CHECK(*Version::parse("1.0.0-1") < *Version::parse("1.0.0-alpha"));
+    CHECK(*Version::parse("1.0.0-rc.99999999999999999999") > *Version::parse("1.0.0-rc.9"));
+    CHECK(*Version::parse("1.0.0-rc.01") == *Version::parse("1.0.0-rc.1"));
+    CHECK(*Version::parse("1.2.3+build.7") == *Version::parse("1.2.3"));
+    CHECK(Version::parse("1.2.3-beta.1+exp.sha")->preRelease == "beta.1");
+    CHECK_FALSE(Version::parse("1.2.3+"));
+    CHECK_FALSE(Version::parse("1.0-beta..1"));
+    CHECK_FALSE(Version::parse("99999999999.0"));
 }
 
 TEST_CASE("matches version patterns") {

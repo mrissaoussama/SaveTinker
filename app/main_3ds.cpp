@@ -5,6 +5,7 @@
 #include "app.hpp"
 #include "imgui_impl_citro3d.hpp"
 #include "system.hpp"
+#include "touch_panel_3ds.hpp"
 
 #ifdef SAVETINKER_AUTOPILOT
 #include "autopilot.hpp"
@@ -68,6 +69,8 @@ int main(int argc, char** argv) {
     ImGui_ImplCitro3D_Init();
 
     {
+        ImDrawList panel(ImGui::GetDrawListSharedData());
+        ImDrawData panelData;
         app::App application(*system, consoleGlyphs);
 #ifdef SAVETINKER_AUTOPILOT
         const auto dataRoot = application.platform().dataRoot();
@@ -85,7 +88,13 @@ int main(int argc, char** argv) {
 #endif
             ImGui::NewFrame();
             application.frame();
+            app::touch_panel::draw(panel, app::touch_panel::heldKeys());
             ImGui::Render();
+            panelData.Clear();
+            panelData.Valid = true;
+            panelData.DisplaySize = ImVec2(app::touch_panel::kWidth, app::touch_panel::kHeight);
+            panelData.FramebufferScale = ImVec2(1.0f, 1.0f);
+            panelData.AddDrawList(&panel);
 
             C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 #ifdef SAVETINKER_AUTOPILOT
@@ -95,10 +104,13 @@ int main(int argc, char** argv) {
                 capturePrevious = false;
             }
 #endif
+            ImGui_ImplCitro3D_NewFrame();
             C3D_RenderTargetClear(top, C3D_CLEAR_ALL, kBackground, 0);
             C3D_FrameDrawOn(top);
             ImGui_ImplCitro3D_RenderDrawData(ImGui::GetDrawData(), kTopWidth, kScreenHeight);
             C3D_RenderTargetClear(bottom, C3D_CLEAR_ALL, kBackground, 0);
+            C3D_FrameDrawOn(bottom);
+            ImGui_ImplCitro3D_RenderDrawData(&panelData, app::touch_panel::kWidth, app::touch_panel::kHeight);
             C3D_FrameEnd(0);
 #ifdef SAVETINKER_AUTOPILOT
             if (autopilot && autopilot->wantsShot()) capturePrevious = true;

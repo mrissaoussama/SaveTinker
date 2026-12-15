@@ -6,6 +6,7 @@
 #include <map>
 #include <imgui_internal.h>
 
+#include "i18n.hpp"
 #include "savetinker/qr.hpp"
 
 namespace app::ui {
@@ -307,7 +308,7 @@ void iconTile(const Texture& texture, const std::string& name, float size) {
 void qrCode(const std::string& text, float size) {
     const auto code = st::makeQrCode(text);
     if (!code) {
-        dimText("Text too long for a QR code.");
+        dimText(tr("Too long for a QR code."));
         return;
     }
     const int border = 2;
@@ -327,6 +328,14 @@ void qrCode(const std::string& text, float size) {
 bool primaryButton(const char* label, float width) {
     ImGui::PushStyleColor(ImGuiCol_Button, color::AccentDim);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color::Accent);
+    const bool clicked = ImGui::Button(label, ImVec2(width, 0));
+    ImGui::PopStyleColor(2);
+    return clicked;
+}
+
+bool dangerButton(const char* label, float width) {
+    ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(150, 50, 50, 255));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, color::Danger);
     const bool clicked = ImGui::Button(label, ImVec2(width, 0));
     ImGui::PopStyleColor(2);
     return clicked;

@@ -1,7 +1,10 @@
 #include "ctr_platform.hpp"
 
 #include <3ds.h>
+#include <array>
+#include <atomic>
 #include <format>
+#include <utility>
 
 #include "savetinker/file_saves.hpp"
 #include "savetinker/smdh.hpp"
@@ -64,28 +67,84 @@ Bytes readSmdh(std::uint64_t id, std::uint8_t mediaType) {
     return data;
 }
 
+// Holds off sleep and HOME while a save is written; nested guards leave the outer one in charge.
+class WriteGuard {
+public:
+    WriteGuard() {
+        if (depth++ > 0) return;
+        sleepWasAllowed = aptIsSleepAllowed();
+        homeWasAllowed = aptIsHomeAllowed();
+        aptSetSleepAllowed(false);
+        aptSetHomeAllowed(false);
+    }
+    ~WriteGuard() {
+        if (--depth > 0) return;
+        aptSetHomeAllowed(homeWasAllowed);
+        aptSetSleepAllowed(sleepWasAllowed);
+    }
+    WriteGuard(const WriteGuard&) = delete;
+    WriteGuard& operator=(const WriteGuard&) = delete;
+
+private:
+    static inline int depth = 0;
+    static inline bool sleepWasAllowed = true;
+    static inline bool homeWasAllowed = true;
+};
+
+// Each archive device takes one mount; mounting it again would unmount the save still in use.
+std::atomic<bool> saveOpen{false}, extDataOpen{false}, twlOpen{false};
+
+class DeviceClaim {
+public:
+    explicit DeviceClaim(std::atomic<bool>& flag) : flag_(flag.exchange(true) ? nullptr : &flag) {}
+    DeviceClaim(DeviceClaim&& other) noexcept : flag_(std::exchange(other.flag_, nullptr)) {}
+    DeviceClaim& operator=(DeviceClaim&&) = delete;
+    ~DeviceClaim() {
+        if (flag_) flag_->store(false);
+    }
+    bool held() const { return flag_ != nullptr; }
+
+private:
+    std::atomic<bool>* flag_;
+};
+
 class CtrSaveMount : public DirectorySaveMount {
 public:
-    CtrSaveMount()
+    explicit CtrSaveMount(DeviceClaim claim)
         : DirectorySaveMount(std::string(kSaveDevice) + ":/", [] {
               if (const Result rc = archiveCommitSaveData(kSaveDevice); R_FAILED(rc))
                   throw std::runtime_error(std::format("commit failed (0x{:08X})", static_cast<std::uint32_t>(rc)));
-          }) {}
+          }),
+          claim_(std::move(claim)) {}
     ~CtrSaveMount() override { archiveUnmount(kSaveDevice); }
+
+    void write(const std::string& path, ByteView data) override {
+        const WriteGuard guard;
+        DirectorySaveMount::write(path, data);
+    }
+    void commit() override {
+        const WriteGuard guard;
+        DirectorySaveMount::commit();
+    }
+
+private:
+    DeviceClaim claim_;
 };
 
 // Extra data files and DSiWare saves have a fixed size: they cannot be truncated or grown, only rewritten in
 // place or recreated. `folder` is where the save sits inside the archive ("" for its root).
 class FixedFileMount : public DirectorySaveMount {
 public:
-    FixedFileMount(FS_Archive archive, std::string device, std::string folder = "")
-        : DirectorySaveMount(device + ":" + folder + "/"), archive_(archive), device_(std::move(device)), folder_(std::move(folder)) {}
+    FixedFileMount(DeviceClaim claim, FS_Archive archive, std::string device, std::string folder = "")
+        : DirectorySaveMount(device + ":" + folder + "/"), claim_(std::move(claim)), archive_(archive), device_(std::move(device)),
+          folder_(std::move(folder)) {}
     ~FixedFileMount() override {
         FSUSER_CloseArchive(archive_);
         archiveUnmount(device_.c_str());
     }
 
     void write(const std::string& path, ByteView data) override {
+        const WriteGuard guard;
         const std::string fsPath = archivePath(path);
         std::uint64_t size = 0;
         bool exists = false;
@@ -107,11 +166,14 @@ public:
             if (staged) FSUSER_DeleteFile(archive_, fsMakePath(PATH_ASCII, temporary.c_str()));
             throw std::runtime_error(std::format("cannot replace {} (0x{:08X})", path, static_cast<std::uint32_t>(rc)));
         }
-        if (staged && R_SUCCEEDED(FSUSER_RenameFile(archive_, fsMakePath(PATH_ASCII, temporary.c_str()), archive_,
-                                                    fsMakePath(PATH_ASCII, fsPath.c_str()))))
-            return;
-        // No room or no rename: write in place; the backup is the fallback.
-        createAndFill(fsPath, path, data);
+        if (staged && (rename(temporary, fsPath) || rename(temporary, fsPath))) return;
+        // No room for both copies, or no rename: write in place; the backup is the fallback.
+        try {
+            createAndFill(fsPath, path, data);
+        } catch (const std::exception& error) {
+            if (staged) throw std::runtime_error(std::format("{}; the new data is in {}:{}", error.what(), device_, temporary));
+            throw;
+        }
         if (staged) FSUSER_DeleteFile(archive_, fsMakePath(PATH_ASCII, temporary.c_str()));
     }
 
@@ -122,6 +184,10 @@ public:
     }
 
 private:
+    bool rename(const std::string& from, const std::string& to) {
+        return R_SUCCEEDED(FSUSER_RenameFile(archive_, fsMakePath(PATH_ASCII, from.c_str()), archive_, fsMakePath(PATH_ASCII, to.c_str())));
+    }
+
     std::string archivePath(const std::string& path) const {
         if (!isSafeSavePath(path)) throw std::invalid_argument("path escapes save root: " + path);
         return folder_ + "/" + path;
@@ -157,6 +223,7 @@ private:
         return false;
     }
 
+    DeviceClaim claim_;
     FS_Archive archive_;
     std::string device_;
     std::string folder_;
@@ -186,6 +253,7 @@ public:
 
     void commit() override {
         if (!pending_) return;
+        const WriteGuard guard;
         if (auto written = DsCard::write(card_, *pending_); !written) throw std::runtime_error(written.error());
         pending_.reset();
     }
@@ -195,13 +263,21 @@ private:
     std::optional<Bytes> pending_;
 };
 
+// Game files stay mounted while an editor holds them, so each mount takes a free device name.
+std::array<std::atomic<bool>, 8> romfsSlots{};
+
 class RomfsGameData : public DirectoryGameData {
 public:
-    explicit RomfsGameData(std::string device) : DirectoryGameData(device + ":/"), device_(std::move(device)) {}
-    ~RomfsGameData() override { romfsUnmount(device_.c_str()); }
+    RomfsGameData(std::string device, std::size_t slot)
+        : DirectoryGameData(device + ":/"), device_(std::move(device)), slot_(slot) {}
+    ~RomfsGameData() override {
+        romfsUnmount(device_.c_str());
+        romfsSlots[slot_].store(false);
+    }
 
 private:
     std::string device_;
+    std::size_t slot_;
 };
 
 }
@@ -338,12 +414,15 @@ std::vector<SaveInfo> CtrPlatform::saves() {
 std::expected<std::unique_ptr<SaveMount>, std::string> CtrPlatform::mount(const SaveInfo& save) {
     if (save.kind == SaveKind::DsCard) {
         if (!dsCard_ || dsTitleId(dsCard_->gameCode) != save.titleId) return std::unexpected("the DS cartridge was removed");
+        if (!dsCard_->error.empty()) return std::unexpected(dsCard_->error);
         return std::make_unique<DsCardMount>(*dsCard_);
     }
     const auto* title = find(save.titleId);
     if (!title) return std::unexpected("title is not installed");
     std::array<std::uint32_t, 3> storage{};
     if (title->dsiWare) {
+        DeviceClaim claim(twlOpen);
+        if (!claim.held()) return std::unexpected("another save is still open");
         // public.sav and private.sav are FAT images of a fixed size; they are rewritten in place, with no commit.
         archiveUnmount(kTwlDevice);
         const FS_Path empty = fsMakePath(PATH_EMPTY, "");
@@ -354,9 +433,11 @@ std::expected<std::unique_ptr<SaveMount>, std::string> CtrPlatform::mount(const 
             archiveUnmount(kTwlDevice);
             return std::unexpected(std::format("cannot open the DSiWare save (0x{:08X})", static_cast<std::uint32_t>(rc)));
         }
-        return std::make_unique<FixedFileMount>(archive, kTwlDevice, dsiWareFolder(title->id));
+        return std::make_unique<FixedFileMount>(std::move(claim), archive, kTwlDevice, dsiWareFolder(title->id));
     }
     if (save.kind == SaveKind::ExtData) {
+        DeviceClaim claim(extDataOpen);
+        if (!claim.held()) return std::unexpected("another save is still open");
         archiveUnmount(kExtDataDevice);
         if (const Result rc = archiveMount(ARCHIVE_EXTDATA, extDataPath(title->id, storage), kExtDataDevice); R_FAILED(rc))
             return std::unexpected(std::format("cannot open extra data (0x{:08X})", static_cast<std::uint32_t>(rc)));
@@ -365,13 +446,15 @@ std::expected<std::unique_ptr<SaveMount>, std::string> CtrPlatform::mount(const 
             archiveUnmount(kExtDataDevice);
             return std::unexpected(std::format("cannot open extra data (0x{:08X})", static_cast<std::uint32_t>(rc)));
         }
-        return std::make_unique<FixedFileMount>(archive, kExtDataDevice);
+        return std::make_unique<FixedFileMount>(std::move(claim), archive, kExtDataDevice);
     }
+    DeviceClaim claim(saveOpen);
+    if (!claim.held()) return std::unexpected("another save is still open");
     archiveUnmount(kSaveDevice);
     if (const Result rc = archiveMount(ARCHIVE_USER_SAVEDATA, saveArchivePath(title->id, title->mediaType, storage), kSaveDevice);
         R_FAILED(rc))
         return std::unexpected(std::format("cannot open save data (0x{:08X})", static_cast<std::uint32_t>(rc)));
-    return std::make_unique<CtrSaveMount>();
+    return std::make_unique<CtrSaveMount>(std::move(claim));
 }
 
 // Games store a secure value with their save to refuse older copies. A restored backup is an older copy,
@@ -390,17 +473,19 @@ std::expected<std::shared_ptr<GameData>, std::string> CtrPlatform::openGameData(
     const auto* title = find(titleId);
     if (!title) return std::unexpected("title is not installed");
     if (title->dsiWare) return std::unexpected("DSiWare game files cannot be read");
-    static int mounts = 0;
-    const std::string device = "stgame" + std::to_string(mounts++ % 8);
-    romfsUnmount(device.c_str());
+    std::size_t slot = 0;
+    while (slot < romfsSlots.size() && romfsSlots[slot].exchange(true)) ++slot;
+    if (slot == romfsSlots.size()) return std::unexpected("too many game files open");
+    const std::string device = "stgame" + std::to_string(slot);
     const std::vector<std::filesystem::path> mods{std::format("sdmc:/luma/titles/{}/romfs", titleId)};
     if (const Result rc = romfsMountFromTitle(title->id, static_cast<FS_MediaType>(title->mediaType), device.c_str()); R_FAILED(rc)) {
+        romfsSlots[slot].store(false);
         const auto reason = std::format("cannot open the game files (0x{:08X})", static_cast<std::uint32_t>(rc));
         auto modded = withModFolders(std::make_shared<UnavailableGameData>(reason), mods);
         if (std::dynamic_pointer_cast<UnavailableGameData>(modded)) return std::unexpected(reason);
         return modded;
     }
-    return withModFolders(std::make_shared<RomfsGameData>(device), mods);
+    return withModFolders(std::make_shared<RomfsGameData>(device, slot), mods);
 }
 
 }

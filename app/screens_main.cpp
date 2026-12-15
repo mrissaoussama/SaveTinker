@@ -3,6 +3,7 @@
 
 #include "app.hpp"
 #include "i18n.hpp"
+#include "savetinker/file_saves.hpp"
 #include "savetinker/manifest.hpp"
 #include "savetinker/version.hpp"
 #include "ui.hpp"
@@ -40,7 +41,8 @@ struct GameListRow {
 
 void sortGames(std::vector<GameListRow>& rows, const std::string& mode) {
     auto byName = [](const GameListRow& a, const GameListRow& b) {
-        if (a.title->info.name != b.title->info.name) return a.title->info.name < b.title->info.name;
+        if (lessNoCase(a.title->info.name, b.title->info.name)) return true;
+        if (lessNoCase(b.title->info.name, a.title->info.name)) return false;
         return a.title->info.titleId < b.title->info.titleId;
     };
     if (mode == "recent") {
@@ -82,29 +84,36 @@ bool gameRow(App& app, const TitleEntry& title, std::size_t installedEditors, st
 
     auto* draw = ImGui::GetWindowDrawList();
     const float textX = start.x + pad * 2.6f + iconSize;
-    draw->AddText(ImVec2(textX, start.y + pad * 1.1f), ui::color::Text, title.info.name.c_str());
-    std::string detail = title.info.publisher;
-    if (!title.info.displayVersion.empty()) detail += (detail.empty() ? "" : "  \xC2\xB7  ") + std::string("v") + title.info.displayVersion;
-    detail += (detail.empty() ? "" : "  \xC2\xB7  ") + (title.saves.size() == 1 ? tr("1 save") : trf("{} saves", title.saves.size()));
-    draw->AddText(ImVec2(textX, start.y + pad * 1.3f + ImGui::GetFontSize()), ui::color::TextDim, detail.c_str());
+    const float right = start.x + ImGui::GetContentRegionAvail().x - pad;
+    float textRight = right;
 
     if (installedEditors) {
         const float radius = ImGui::GetFontSize() * 0.3f;
         const std::string count = installedEditors > 1 ? std::to_string(installedEditors) : "";
         const float countWidth = count.empty() ? 0 : ImGui::CalcTextSize(count.c_str()).x + radius;
-        const float right = start.x + ImGui::GetContentRegionAvail().x - pad;
         const ImVec2 centre(right - countWidth - radius, start.y + height * 0.5f);
         draw->AddCircleFilled(centre, radius, ui::color::Success);
         if (!count.empty())
             draw->AddText(ImVec2(right - countWidth + radius, start.y + (height - ImGui::GetFontSize()) * 0.5f), ui::color::Success, count.c_str());
+        textRight = centre.x - radius - pad;
     }
     const std::string tag = !installedEditors && repoEditors ? trf("{} in repos", repoEditors) : "";
-    const ImU32 tagColor = ui::color::Accent;
     if (!tag.empty()) {
-        const float width = ImGui::CalcTextSize(tag.c_str()).x + pad * 1.6f;
-        ImGui::SetCursorScreenPos(ImVec2(start.x + ImGui::GetContentRegionAvail().x - width - pad, start.y + (height - ImGui::GetFontSize() * 1.2f) * 0.5f));
-        ui::badge(tag, tagColor);
+        const float width = ImGui::CalcTextSize(tag.c_str()).x + pad * 0.8f;
+        const float left = right - width;
+        ImGui::SetCursorScreenPos(ImVec2(left, start.y + (height - ImGui::GetFontSize() * 1.2f) * 0.5f));
+        ui::badge(tag, ui::color::Accent);
+        textRight = left - pad;
     }
+
+    std::string detail = title.info.publisher;
+    if (!title.info.displayVersion.empty()) detail += (detail.empty() ? "" : "  \xC2\xB7  ") + std::string("v") + title.info.displayVersion;
+    detail += (detail.empty() ? "" : "  \xC2\xB7  ") + (title.saves.size() == 1 ? tr("1 save") : trf("{} saves", title.saves.size()));
+    const float textWidth = std::max(0.0f, textRight - textX);
+    ui::drawScrollingText(draw, title.info.name, ImVec2(textX, start.y + pad * 1.1f), textWidth, start.y, start.y + height, ui::color::Text,
+                          result.focused);
+    ui::drawScrollingText(draw, detail, ImVec2(textX, start.y + pad * 1.3f + ImGui::GetFontSize()), textWidth, start.y, start.y + height,
+                          ui::color::TextDim, result.focused);
     ImGui::SetCursorScreenPos(after);
     ImGui::Dummy(ImVec2(0, 0));
     return result.activated;
@@ -192,15 +201,17 @@ private:
         }
         const auto& titles = app.titles();
         if (titles.empty()) {
-            ui::emptyState(tr("No saves found"));
+#if defined(__SWITCH__) || defined(__3DS__)
+            ui::emptyState(tr("No saves found"), tr("No game saves on this console."));
+#else
+            ui::emptyState(tr("No saves found"), tr("Add one in Settings > Added saves."));
+#endif
             return;
         }
         const auto running = app.platform().runningTitleId();
         if (running) {
             const auto* game = running->empty() ? nullptr : app.findTitle(*running);
-            ui::wrappedText(trf("{} is running. Close it first.",
-                                        game ? game->info.name : std::string(tr("A game"))),
-                            ui::color::Warning);
+            ui::wrappedText(trf("{} is running. Close it first.", game ? game->info.name : tr("A game")), ui::color::Warning);
         }
         const auto installedEditors = app.editors().list();
         std::vector<GameListRow> rows;
@@ -228,8 +239,7 @@ private:
         const auto editors = app.editors().list(&broken);
         const auto updates = app.catalog().findUpdates(app.editors().installedVersions());
         if (editors.empty() && broken.empty()) {
-            ui::emptyState(tr("No editors installed"), trf("Editor folder: {}",
-                                                           app.editors().root().generic_string()));
+            ui::emptyState(tr("No editors installed"), trf("Editor folder: {}", st::pathToUtf8(app.editors().root())));
             return;
         }
         for (const auto& editor : editors) {
@@ -239,7 +249,7 @@ private:
             if (editor.manifest.library()) platforms = tr("Library");
             const auto update = std::ranges::find_if(updates, [&](const st::EditorUpdate& u) { return u.editor->id == editor.manifest.id; });
             const bool hasUpdate = update != updates.end();
-            const std::string value = hasUpdate ? std::string(ui::glyph("â", "^")) + " v" + update->editor->version
+            const std::string value = hasUpdate ? std::string(ui::glyph("\xE2\x86\x91", "^")) + " v" + update->editor->version
                                                 : "v" + editor.manifest.version;
             if (ui::row(editor.manifest.id.c_str(), editor.manifest.name + "   " + platforms, value,
                         hasUpdate ? ui::color::Accent : ui::color::TextDim)
@@ -247,7 +257,7 @@ private:
                 app.push(makeEditorDetailScreen(editor.manifest.id));
         }
         for (const auto& item : broken) {
-            if (ui::row(item.directory.string().c_str(), item.directory.filename().string(), tr("Broken"), ui::color::Danger).activated)
+            if (ui::row(st::pathToUtf8(item.directory).c_str(), st::pathToUtf8(item.directory.filename()), tr("Broken"), ui::color::Danger).activated)
                 app.showMessage(tr("Editor could not be loaded"), item.error);
         }
     }
@@ -261,7 +271,7 @@ private:
         auto& repos = app.settings().repos;
         if (const auto official = defaultRepoUrl();
             !official.empty() && std::ranges::find(repos, official, &st::RepoEntry::url) == repos.end()) {
-            if (ui::row("##official", tr("Add the SaveTinker editors repository"), "", ui::color::Accent).activated) {
+            if (ui::row("##official", tr("Add the SaveTinker repository"), "", ui::color::Accent).activated) {
                 repos.push_back({official, true});
                 app.saveSettings();
                 app.refreshRepos(true);
@@ -295,7 +305,7 @@ private:
         app.promptText({tr("Repository URL (repo.json)"), "https://", TextKind::Url, 512}, [](App& app, std::string url) {
             while (!url.empty() && url.back() == ' ') url.pop_back();
             if (!st::isHttpsUrl(url)) {
-                app.toast(tr("The URL must start with https://"), true);
+                app.toast(tr("URL must start with https://"), true);
                 return;
             }
             auto& repos = app.settings().repos;
@@ -333,7 +343,7 @@ private:
                 pickPath(app, tr("Pick a save file"), FilePick::File, defaultBrowseFolder(), add);
             }});
             choices.push_back({tr("Pick a folder..."), [add](App& app) {
-                pickPath(app, tr("Pick the folder that holds the save files"), FilePick::Folder, defaultBrowseFolder(), add);
+                pickPath(app, tr("Pick the save folder"), FilePick::Folder, defaultBrowseFolder(), add);
             }});
         } else {
             choices.push_back({tr("Browse..."), [add](App& app) {
@@ -403,11 +413,13 @@ private:
                 });
                 app.choose(tr("Game"), "", std::move(choices));
             }},
-            {tr("Remove"), [path](App& app) {
-                std::erase_if(app.settings().saveLocations, [&](const st::SaveLocation& l) { return l.path == path; });
-                app.saveSettings();
-                app.applySaveFolders();
-                app.reloadTitles();
+            {tr("Remove"), [path, name](App& app) {
+                app.confirm(trf("Remove {}?", name), tr("The save files are not deleted."), tr("Remove"), [path](App& app) {
+                    std::erase_if(app.settings().saveLocations, [&](const st::SaveLocation& l) { return l.path == path; });
+                    app.saveSettings();
+                    app.applySaveFolders();
+                    app.reloadTitles();
+                }, true);
             }},
         });
     }
@@ -419,7 +431,7 @@ private:
         {
             const ImVec2 start = ImGui::GetCursorScreenPos();
             const float width = ImGui::GetContentRegionAvail().x;
-            if (ui::row("##autobackup", tr("Back up before writing a save")).activated) {
+            if (ui::row("##autobackup", tr("Back up before writing")).activated) {
                 settings.autoBackup = !settings.autoBackup;
                 changed = true;
             }
@@ -457,14 +469,18 @@ private:
                             defaults ? ui::color::TextDim : ui::color::Danger)
                         .activated &&
                     !defaults) {
-                    settings.saveFolders.erase(settings.saveFolders.begin() + static_cast<std::ptrdiff_t>(i));
-                    changed = true;
-                    app.applySaveFolders();
-                    app.reloadTitles();
+                    const std::string folder = folders[i];
+                    app.confirm(tr("Remove this folder?"), folder + "\n" + tr("The save files are not deleted."), tr("Remove"),
+                                [folder](App& app) {
+                                    std::erase(app.settings().saveFolders, folder);
+                                    app.saveSettings();
+                                    app.applySaveFolders();
+                                    app.reloadTitles();
+                                }, true);
                 }
             }
             if (ui::row("##addfolder", tr("Add folder..."), "", ui::color::Accent).activated) {
-                pickPath(app, tr("Pick a folder with save files"), FilePick::Folder, defaultBrowseFolder(),
+                pickPath(app, tr("Pick a save folder"), FilePick::Folder, defaultBrowseFolder(),
                                          [folders](App& app, const std::filesystem::path& path) {
                                              auto& list = app.settings().saveFolders;
                                              if (list.empty()) list = folders;
@@ -509,18 +525,18 @@ private:
             }
         }
         {
-            static const std::vector<std::pair<std::string, std::string>> languages = {
-                {"auto", tr_noop("System")}, {"en", "English"}, {"fr", "Français"}};
+            if (languages_.empty()) languages_ = availableLanguages(app);
             std::size_t index = 0;
-            for (std::size_t i = 0; i < languages.size(); ++i)
-                if (languages[i].first == settings.language) index = i;
-            const auto result = ui::row("##lang", tr("Language"), ui::stepper(tr(languages[index].second)));
+            for (std::size_t i = 0; i < languages_.size(); ++i)
+                if (languages_[i] == settings.language) index = i;
+            const auto result = ui::row("##lang", tr("Language"), ui::stepper(languageName(languages_[index])));
             const int step = ui::horizontalInput(result.id, result.focused);
             std::size_t next = index;
-            if (step > 0 || result.activated) next = (index + 1) % languages.size();
-            if (step < 0) next = (index + languages.size() - 1) % languages.size();
+            if (result.activated) next = (index + 1) % languages_.size();
+            if (step > 0) next = std::min(index + 1, languages_.size() - 1);
+            if (step < 0 && index > 0) next = index - 1;
             if (next != index) {
-                settings.language = languages[next].first;
+                settings.language = languages_[next];
                 changed = true;
                 app.applyLanguage();
             }
@@ -530,7 +546,7 @@ private:
         {
             const ImVec2 start = ImGui::GetCursorScreenPos();
             const float width = ImGui::GetContentRegionAvail().x;
-            if (ui::row("##checkstart", tr("Check for SaveTinker updates on start")).activated) {
+            if (ui::row("##checkstart", tr("Check for updates on start")).activated) {
                 settings.checkUpdatesOnStart = !settings.checkUpdatesOnStart;
                 changed = true;
             }
@@ -544,15 +560,40 @@ private:
 
         ui::sectionTitle(tr("About"));
         ui::row("##version", tr("Version"), SAVETINKER_VERSION);
-        ui::row("##data", tr("Data folder"), app.platform().dataRoot().generic_string());
+        ui::row("##data", tr("Data folder"), st::pathToUtf8(app.platform().dataRoot()));
         if (ui::row("##licenses", tr("Open source licenses")).activated)
             app.showMessage(tr("Open source licenses"),
-                            "Lua 5.4 (MIT), Dear ImGui (MIT), nlohmann/json (MIT), miniz (MIT), QR Code generator by Nayuki (MIT), stb_image (public domain), doctest (MIT), SDL2 (zlib), libcurl (curl license), libnx (ISC).");
+                            "Lua 5.4 (MIT), Dear ImGui (MIT), nlohmann/json (MIT), miniz (MIT), Zstandard (BSD-3-Clause), "
+                            "stb (public domain / MIT), QR Code generator (MIT), SDL2 (zlib), libcurl (curl).\n"
+                            "3DS: libctru, citro3d (zlib), mbedTLS (Apache 2.0), Mozilla CA certificates (MPL 2.0).\n"
+                            "Switch: libnx (ISC), Mesa (MIT).\n"
+                            "Details: THIRD_PARTY_NOTICES.md");
         if (changed) app.saveSettings();
+    }
+
+    static std::vector<std::string> availableLanguages(App& app) {
+        std::vector<std::string> codes{"auto"};
+        for (auto& code : builtinLanguages()) codes.push_back(std::move(code));
+        std::error_code error;
+        for (std::filesystem::directory_iterator it(app.platform().dataRoot() / "lang", error), end; !error && it != end; it.increment(error)) {
+            if (it->path().extension() != ".json") continue;
+            auto code = st::pathToUtf8(it->path().stem());
+            if (std::ranges::find(codes, code) == codes.end()) codes.push_back(std::move(code));
+        }
+        std::sort(codes.begin() + 1, codes.end());
+        return codes;
+    }
+
+    static std::string languageName(const std::string& code) {
+        if (code == "auto") return tr("System");
+        if (code == "en") return "English";
+        if (code == "fr") return "Fran\xC3\xA7" "ais";
+        return code;
     }
 
     Tab tab_ = Tab::Games;
     bool tabChanged_ = false;
+    std::vector<std::string> languages_;
 };
 
 }

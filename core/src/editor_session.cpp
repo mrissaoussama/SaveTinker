@@ -55,7 +55,7 @@ std::string describeValue(const UiNode& node, const UiValue& value) {
         const auto* mask = std::get_if<std::int64_t>(&value);
         for (const auto& option : node.options) {
             const auto bit = std::get_if<std::int64_t>(&option.value);
-            if (mask && bit && ((static_cast<std::uint64_t>(*mask) >> *bit) & 1u)) text += (text.empty() ? "" : ", ") + option.label;
+            if (mask && bit && *bit >= 0 && *bit < 64 && ((static_cast<std::uint64_t>(*mask) >> *bit) & 1u)) text += (text.empty() ? "" : ", ") + option.label;
         }
         return text.empty() ? "none" : text;
     }
@@ -472,11 +472,15 @@ UiNode readContainerHeader(Context& context, WidgetKind kind, const char* titleK
 
 void buildChildren(Context& context, UiNode& node, int functionIndex) {
     lua_State* L = context.L;
-    context.containers.push_back(&node.children);
+    // Lua errors unwind as C++ exceptions; a script that catches one must not keep writing into this node.
+    struct ContainerScope {
+        Context& context;
+        ContainerScope(Context& c, std::vector<UiNode>* target) : context(c) { context.containers.push_back(target); }
+        ~ContainerScope() { context.containers.pop_back(); }
+    } scope(context, &node.children);
     lua_pushvalue(L, functionIndex);
     lua_pushvalue(L, 1);
     lua_call(L, 1, 0);
-    context.containers.pop_back();
 }
 
 int buildSection(lua_State* L) {
@@ -525,13 +529,16 @@ int buildState(lua_State* L) {
     return 1;
 }
 
+// Finalizers release resources instead of running destructors, so a repeated call is a no-op.
 int builderCollect(lua_State* L) {
-    static_cast<BuilderRef*>(luaL_checkudata(L, 1, kBuilderType))->~BuilderRef();
+    static_cast<BuilderRef*>(luaL_checkudata(L, 1, kBuilderType))->context.reset();
     return 0;
 }
 
 StateRef& checkState(lua_State* L) {
-    return *static_cast<StateRef*>(luaL_checkudata(L, 1, kStateType));
+    auto& state = *static_cast<StateRef*>(luaL_checkudata(L, 1, kStateType));
+    if (state.tableRef == LUA_NOREF) luaL_error(L, "ui state is closed");
+    return state;
 }
 
 int stateGet(lua_State* L) {
@@ -550,8 +557,15 @@ int stateSet(lua_State* L) {
 }
 
 int stateCollect(lua_State* L) {
-    checkState(L).~StateRef();
+    auto& state = *static_cast<StateRef*>(luaL_checkudata(L, 1, kStateType));
+    state.tableRef = LUA_NOREF;
+    std::string().swap(state.name);
     return 0;
+}
+
+void lockMetatable(lua_State* L) {
+    lua_pushliteral(L, "locked");
+    lua_setfield(L, -2, "__metatable");
 }
 
 void registerUiTypes(lua_State* L) {
@@ -587,6 +601,7 @@ void registerUiTypes(lua_State* L) {
     lua_setfield(L, -2, "__gc");
     luaL_newlib(L, builderMethods);
     lua_setfield(L, -2, "__index");
+    lockMetatable(L);
     lua_pop(L, 1);
 
     static const luaL_Reg stateMethods[] = {
@@ -599,6 +614,7 @@ void registerUiTypes(lua_State* L) {
     lua_setfield(L, -2, "__gc");
     luaL_newlib(L, stateMethods);
     lua_setfield(L, -2, "__index");
+    lockMetatable(L);
     lua_pop(L, 1);
 }
 
@@ -637,6 +653,7 @@ std::optional<std::size_t> UiNode::selectedOption() const {
 bool UiNode::flagSet(std::size_t optionIndex) const {
     if (optionIndex >= options.size()) return false;
     const auto bit = asInteger(options[optionIndex].value);
+    if (bit < 0 || bit > 63) return false;
     return (static_cast<std::uint64_t>(asInteger(value)) >> bit) & 1u;
 }
 
@@ -897,9 +914,16 @@ std::expected<void, std::string> EditorSession::setValue(const UiNode& node, con
         if (node.kind == WidgetKind::Integer) checked = static_cast<std::int64_t>(std::llround(number));
         else checked = number;
     }
-    if (node.kind == WidgetKind::Text && node.maxLength && std::get_if<std::string>(&value) &&
-        utf8ToUtf16(std::get<std::string>(value)).size() > node.maxLength)
-        return std::unexpected(std::format("'{}' can be at most {} characters", node.label, node.maxLength));
+    if (node.kind == WidgetKind::Text && node.maxLength && std::get_if<std::string>(&value)) {
+        std::size_t units = 0;
+        try {
+            units = utf8ToUtf16(std::get<std::string>(value)).size();
+        } catch (const std::exception& error) {
+            return std::unexpected(std::format("'{}': {}", node.label, error.what()));
+        }
+        if (units > node.maxLength)
+            return std::unexpected(std::format("'{}' can be at most {} characters", node.label, node.maxLength));
+    }
     return invoke(node.changeRef, node.label, &checked, node.bindingRef);
 }
 
@@ -907,6 +931,7 @@ std::expected<void, std::string> EditorSession::setFlag(const UiNode& node, std:
     if (optionIndex >= node.options.size()) return std::unexpected("no such option");
     track(node);
     const auto bit = asInteger(node.options[optionIndex].value);
+    if (bit < 0 || bit > 63) return std::unexpected("flag bit out of range");
     auto mask = static_cast<std::uint64_t>(asInteger(node.value));
     mask = enabled ? (mask | (1ull << bit)) : (mask & ~(1ull << bit));
     const UiValue newMask = static_cast<std::int64_t>(mask);

@@ -18,6 +18,8 @@ public:
         std::string title;
         Chip chip = Chip::Flash;
         std::uint32_t size = 0;
+        // Set when the card is a DS card whose save chip cannot be used; the card is still listed.
+        std::string error;
     };
 
     static std::optional<Info> detect();

@@ -1,11 +1,11 @@
--- A file-like view of data that is stored packed inside a save file: compressed, encrypted or wrapped.
--- It offers the same reading and writing calls as a save file, so modules like st.gvas work on it
--- unchanged. Each change packs the data again and writes it to the real file, as one undo step.
+-- File-like view of data stored packed (compressed, encrypted, wrapped) inside a save file. Same calls
+-- as a save file, so st.gvas etc. work on it. Each change repacks and writes the real file (one undo step).
 --
---   local view = memfile.view(file, unpack, pack)
+--   local view = memfile.view(file, unpack, pack, label)
 --     unpack(raw) -> data, or nil and a reason
---     pack(data, raw) -> raw   (raw is the current packed content, to copy headers from)
---   local data = memfile.new("bytes")   -- a view of plain bytes with no file behind it
+--     pack(data, raw) -> raw   (raw: current packed content, to copy headers from)
+--     label: names the view; views are cached per file name + label
+--   local data = memfile.new("bytes", label)   -- plain bytes, no file behind it
 local memfile = {}
 
 local sizes = { u8 = 1, s8 = 1, i8 = 1, u16 = 2, s16 = 2, i16 = 2, u32 = 4, s32 = 4, i32 = 4,
@@ -16,13 +16,17 @@ local formats = { u8 = "I1", s8 = "i1", i8 = "i1", u16 = "I2", s16 = "i2", i16 =
 local View = {}
 View.__index = View
 
+local function isUtf16(encoding)
+    return encoding == "utf16" or encoding == "utf16le" or encoding == "utf16be"
+end
+
 local function order(self, endian)
     endian = endian or self.order
     if endian == "big" or endian == "be" then return ">" end
     return "<"
 end
 
--- Unpacks again whenever the real file changed behind the view (an edit, undo, or a look at the original).
+-- Unpacks again when the real file changed (edit, undo, viewing the original).
 function View:sync()
     if not self.file then return end
     local revision = self.file:revision()
@@ -86,7 +90,7 @@ end
 
 function View:str(offset, length, encoding)
     self:sync()
-    if encoding == "utf16" or encoding == "utf16le" or encoding == "utf16be" then
+    if isUtf16(encoding) then
         local big = encoding == "utf16be" or (encoding == "utf16" and self.order == "big")
         self:check(offset, length * 2)
         local chars, i = {}, 0
@@ -148,33 +152,76 @@ function View:flag(offset, bit)
     return st.bind(function() return self:bit(offset, bit) end, function(on) self:setBit(offset, bit, on) end)
 end
 
+-- UTF-16 code units of a UTF-8 string; code points above 0xFFFF become surrogate pairs.
+local function utf16Units(text)
+    local units = {}
+    for _, code in utf8.codes(text) do
+        if code > 0xFFFF then
+            code = code - 0x10000
+            units[#units + 1] = 0xD800 + (code >> 10)
+            units[#units + 1] = 0xDC00 + (code & 0x3FF)
+        else
+            units[#units + 1] = code
+        end
+    end
+    return units
+end
+
+-- Bytes for a text field of `length` units, zero padded. Longer text is an error when strict (like
+-- File:setStr), otherwise it is cut at a character boundary.
+local function encodeText(self, text, length, encoding, strict)
+    if isUtf16(encoding) then
+        local big = encoding == "utf16be" or (encoding == "utf16" and self.order == "big")
+        local units = utf16Units(text)
+        if #units > length then
+            if strict then error("text longer than field", 0) end
+            local cut = length
+            if cut > 0 and units[cut] >= 0xD800 and units[cut] < 0xDC00 then cut = cut - 1 end
+            for i = #units, cut + 1, -1 do units[i] = nil end
+        end
+        local packed = {}
+        for i, unit in ipairs(units) do packed[i] = string.pack(big and ">I2" or "<I2", unit) end
+        local data = table.concat(packed)
+        return data .. string.rep("\0", length * 2 - #data), length * 2
+    end
+    if #text > length then
+        if strict then error("text longer than field", 0) end
+        local cut = length
+        while cut > 0 and (text:byte(cut + 1) & 0xC0) == 0x80 do cut = cut - 1 end
+        text = text:sub(1, cut)
+    end
+    return text .. string.rep("\0", length - #text), length
+end
+
+function View:setStr(offset, length, text, encoding)
+    local data, size = encodeText(self, text, length, encoding, true)
+    self:splice(offset, size, data)
+end
+
 function View:text(offset, length, encoding)
     return st.bind(function() return self:str(offset, length, encoding) end, function(text)
-        if encoding and encoding:match("^utf16") then
-            local big = encoding == "utf16be" or (encoding == "utf16" and self.order == "big")
-            local units = {}
-            for _, code in utf8.codes(text) do units[#units + 1] = string.pack(big and ">I2" or "<I2", code) end
-            local data = table.concat(units):sub(1, length * 2)
-            self:splice(offset, length * 2, data .. string.rep("\0", length * 2 - #data))
-        else
-            local data = text:sub(1, length)
-            self:splice(offset, length, data .. string.rep("\0", length - #data))
-        end
+        local data, size = encodeText(self, text, length, encoding, false)
+        self:splice(offset, size, data)
     end)
 end
 
-local views = {}
+local views, viewCount = {}, 0
+local MAX_VIEWS = 64
 
--- One view per file name and packing, so rebuilds reuse the unpacked data.
+-- One view per file and label, so rebuilds reuse the unpacked data. The key leaves out the functions:
+-- editors often create new closures on every build.
 function memfile.view(file, unpack, pack, label)
-    local key = file:name() .. "\0" .. tostring(unpack) .. tostring(pack)
+    label = label or file:name()
+    local key = file:name() .. "\0" .. label
     local view = views[key]
     if view then
-        view.file = file
+        view.file, view.unpack, view.pack = file, unpack, pack
         return view
     end
-    view = setmetatable({ file = file, unpack = unpack, pack = pack, order = "little", label = label or file:name() }, View)
+    if viewCount >= MAX_VIEWS then views, viewCount = {}, 0 end
+    view = setmetatable({ file = file, unpack = unpack, pack = pack, order = "little", label = label }, View)
     views[key] = view
+    viewCount = viewCount + 1
     return view
 end
 

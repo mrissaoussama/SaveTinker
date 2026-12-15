@@ -34,7 +34,18 @@ void writeBinaryFile(const fs::path& path, ByteView data) {
     fs::create_directories(path.parent_path());
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    stream.close();
     if (!stream) throw std::runtime_error("cannot write " + path.string());
+}
+
+std::string stringField(const nlohmann::json& object, const char* key) {
+    auto found = object.find(key);
+    return found != object.end() && found->is_string() ? found->get<std::string>() : std::string();
+}
+
+bool boolField(const nlohmann::json& object, const char* key) {
+    auto found = object.find(key);
+    return found != object.end() && found->is_boolean() && found->get<bool>();
 }
 
 }
@@ -150,21 +161,22 @@ std::expected<std::optional<ReleaseInfo>, std::string> parseLatestRelease(std::s
     const auto root = nlohmann::json::parse(json, nullptr, false);
     if (!root.is_object()) return std::unexpected("invalid release information");
     ReleaseInfo release;
-    release.version = root.value("tag_name", "");
-    release.notes = root.value("body", "");
-    release.pageUrl = root.value("html_url", "");
+    release.version = stringField(root, "tag_name");
+    release.notes = stringField(root, "body");
+    release.pageUrl = stringField(root, "html_url");
     const auto latest = Version::parse(release.version);
     const auto current = Version::parse(currentVersion);
     if (!latest) return std::unexpected("release has no usable version tag");
     if (current && *latest <= *current) return std::optional<ReleaseInfo>{};
-    if (root.value("draft", false) || root.value("prerelease", false)) return std::optional<ReleaseInfo>{};
+    if (boolField(root, "draft") || boolField(root, "prerelease")) return std::optional<ReleaseInfo>{};
 
     if (auto assets = root.find("assets"); assets != root.end() && assets->is_array()) {
         const std::string checksumName = std::string(assetName) + ".sha256";
         for (const auto& asset : *assets) {
-            const auto name = asset.value("name", "");
-            if (name == assetName) release.assetUrl = asset.value("browser_download_url", "");
-            else if (name == checksumName) release.checksumUrl = asset.value("browser_download_url", "");
+            if (!asset.is_object()) continue;
+            const auto name = stringField(asset, "name");
+            if (name == assetName) release.assetUrl = stringField(asset, "browser_download_url");
+            else if (name == checksumName) release.checksumUrl = stringField(asset, "browser_download_url");
         }
     }
     if (release.assetUrl.empty()) return std::unexpected("release " + release.version + " has no " + std::string(assetName));
@@ -172,31 +184,53 @@ std::expected<std::optional<ReleaseInfo>, std::string> parseLatestRelease(std::s
     return std::optional<ReleaseInfo>{std::move(release)};
 }
 
-// Windows will not overwrite a running program or a loaded DLL but lets it be renamed: move it aside first.
-static std::expected<void, std::string> replaceFile(const fs::path& target, ByteView content) {
-    const fs::path staged = target.string() + ".new";
-    std::error_code error;
+namespace {
+
+// Writes every file next to its target first, then swaps them in. Windows will not overwrite a running
+// program or a loaded DLL but lets it be renamed, so each old file is moved aside rather than replaced.
+// A failure part way puts the old files back.
+std::expected<void, std::string> replaceFiles(const std::vector<std::pair<fs::path, ByteView>>& files) {
+    auto staged = [](const fs::path& target) { return fs::path(target.string() + ".new"); };
+    auto aside = [](const fs::path& target) { return fs::path(target.string() + ".old"); };
+    std::error_code ignored;
+    auto discardStaged = [&] {
+        for (const auto& [target, content] : files) fs::remove(staged(target), ignored);
+    };
     try {
-        if (target.has_parent_path()) fs::create_directories(target.parent_path(), error);
-        writeBinaryFile(staged, content);
+        for (const auto& [target, content] : files) writeBinaryFile(staged(target), content);
     } catch (const std::exception& failure) {
+        discardStaged();
         return std::unexpected(failure.what());
     }
-    fs::rename(staged, target, error);
-    if (!error) return {};
-    const fs::path old = target.string() + ".old";
-    std::error_code ignored;
-    fs::remove(old, ignored);
-    error.clear();
-    fs::rename(target, old, error);
-    if (!error) fs::rename(staged, target, error);
-    if (error) {
-        fs::rename(old, target, ignored);
-        fs::remove(staged, ignored);
+
+    struct Swapped {
+        fs::path target;
+        bool hadOld;
+    };
+    std::vector<Swapped> swapped;
+    for (const auto& [target, content] : files) {
+        std::error_code error;
+        fs::remove(aside(target), ignored);
+        const bool hadOld = fs::exists(target, ignored);
+        if (hadOld) fs::rename(target, aside(target), error);
+        if (!error) fs::rename(staged(target), target, error);
+        if (!error) {
+            swapped.push_back({target, hadOld});
+            continue;
+        }
+        if (hadOld && !fs::exists(target, ignored)) fs::rename(aside(target), target, ignored);
+        for (auto it = swapped.rbegin(); it != swapped.rend(); ++it) {
+            fs::remove(it->target, ignored);
+            if (it->hadOld) fs::rename(aside(it->target), it->target, ignored);
+        }
+        discardStaged();
         return std::unexpected("cannot replace " + target.filename().string() + ": " + error.message());
     }
-    fs::remove(old, ignored);  // fails while the old file is in use; the next update clears it
+    // Fails while the old file is in use; the next update clears it.
+    for (const auto& item : swapped) fs::remove(aside(item.target), ignored);
     return {};
+}
+
 }
 
 AppUpdater::AppUpdater(HttpClient& client, std::string repoSlug, std::string currentVersion, std::string assetName)
@@ -217,26 +251,27 @@ std::expected<void, std::string> AppUpdater::install(const ReleaseInfo& release,
     if (!checksum) return std::unexpected("cannot fetch checksum: " + checksum.error());
     std::string expectedHash(asText(*checksum).substr(0, 64));
     std::ranges::transform(expectedHash, expectedHash.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (expectedHash.size() != 64) return std::unexpected("the release checksum file is malformed, update not installed");
+    if (expectedHash.size() != 64 || !std::ranges::all_of(expectedHash, [](unsigned char c) { return std::isxdigit(c); })) return std::unexpected("the release checksum file is malformed, update not installed");
     auto body = download(client_, release.assetUrl, kMaxAppSize, progress);
     if (!body) return std::unexpected(body.error());
     if (toHex(sha256(*body)) != expectedHash)
         return std::unexpected("checksum mismatch, update not installed");
 
-    if (!assetName_.ends_with(".zip")) return replaceFile(target, *body);
+    if (!assetName_.ends_with(".zip")) return replaceFiles({{target, ByteView(*body)}});
 
     // A zip holds one top folder (SaveTinker/) with the program and the DLLs it loads.
     PackageLimits limits;
     limits.maxFileSize = limits.maxTotalSize = kMaxAppSize;
     auto files = readZip(*body, limits);
     if (!files) return std::unexpected(files.error());
+    std::vector<std::pair<fs::path, ByteView>> replacements;
     for (const auto& file : *files) {
         const auto slash = file.path.find('/');
-        if (slash == std::string::npos) continue;
-        auto replaced = replaceFile(target.parent_path() / fs::path(file.path.substr(slash + 1)), file.content);
-        if (!replaced) return replaced;
+        if (slash == std::string::npos || slash + 1 == file.path.size()) continue;
+        replacements.emplace_back(target.parent_path() / fs::path(file.path.substr(slash + 1)), ByteView(file.content));
     }
-    return {};
+    if (replacements.empty()) return std::unexpected("the update archive holds no files");
+    return replaceFiles(replacements);
 }
 
 }

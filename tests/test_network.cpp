@@ -128,6 +128,15 @@ TEST_CASE("release parsing compares versions and finds assets") {
 
     CHECK_FALSE(st::parseLatestRelease(release, "0.1.0", "Other.nro").has_value());
     CHECK_FALSE(st::parseLatestRelease("[]", "0.1.0", "SaveTinker.nro").has_value());
+
+    const std::string odd = R"({"tag_name":"v0.3.0","body":null,"html_url":5,"draft":"no",
+        "assets":[3,{"name":null},{"name":"SaveTinker.nro","browser_download_url":"https://x/SaveTinker.nro"}]})";
+    auto parsed = st::parseLatestRelease(odd, "0.2.0", "SaveTinker.nro");
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->has_value());
+    CHECK((*parsed)->notes.empty());
+    CHECK((*parsed)->assetUrl == "https://x/SaveTinker.nro");
+    CHECK_FALSE(st::parseLatestRelease(R"({"tag_name":7})", "0.2.0", "SaveTinker.nro").has_value());
 }
 
 TEST_CASE("updater replaces the app only when the checksum matches") {
@@ -172,6 +181,27 @@ TEST_CASE("updater unpacks a zip release next to the app") {
     CHECK(test::readFile(dir.path() / "SDL2.dll") == "dll");
 }
 
+TEST_CASE("updater leaves every file alone when one cannot be written") {
+    test::TempDir dir;
+    FakeHttpClient client;
+    const auto zip = st::writeZip({{"SaveTinker/SaveTinker.exe", st::Bytes{'n', 'e', 'w'}},
+                                   {"SaveTinker/SDL2.dll", st::Bytes{'d', 'l', 'l'}}});
+    const std::string body(zip.begin(), zip.end());
+    client.serve("https://x/SaveTinker-windows.zip", body);
+    client.serve("https://x/SaveTinker-windows.zip.sha256", st::toHex(st::sha256(test::viewOf(body))));
+    const auto target = dir.path() / "SaveTinker.exe";
+    test::writeFile(target, "old");
+    test::writeFile(dir.path() / "SDL2.dll", "old dll");
+    test::writeFile(dir.path() / "SDL2.dll.new/blocker", "x");
+
+    st::AppUpdater updater(client, "owner/repo", "0.1.0", "SaveTinker-windows.zip");
+    st::ReleaseInfo release{"0.2.0", "", "", "https://x/SaveTinker-windows.zip", "https://x/SaveTinker-windows.zip.sha256"};
+    CHECK_FALSE(updater.install(release, target).has_value());
+    CHECK(test::readFile(target) == "old");
+    CHECK(test::readFile(dir.path() / "SDL2.dll") == "old dll");
+    CHECK_FALSE(std::filesystem::exists(dir.path() / "SaveTinker.exe.new"));
+}
+
 TEST_CASE("settings round trip with clamping") {
     test::TempDir dir;
     const auto path = dir.path() / "settings.json";
@@ -190,6 +220,30 @@ TEST_CASE("settings round trip with clamping") {
     test::writeFile(path, R"({"backups_to_keep": 5000, "ui_scale": 9})");
     CHECK(st::loadSettings(path).backupsToKeep == 100);
     CHECK(st::loadSettings(path).uiScale == 2.0f);
+}
+
+TEST_CASE("settings with wrong types fall back to defaults") {
+    test::TempDir dir;
+    const auto path = dir.path() / "settings.json";
+    test::writeFile(path, R"({"auto_backup": "yes", "backups_to_keep": "3", "ui_scale": null, "language": 5,
+        "backups_to_keep_extra": 1, "hide_system_saves": false, "game_sort": ["name"],
+        "save_locations": [{"path": 3}, {"path": "a.sav", "name": null, "platform": 1}],
+        "repos": [{"url": null}, {"url": "https://a.example/repo.json", "enabled": "no"}]})");
+    const auto loaded = st::loadSettings(path);
+    const st::Settings defaults;
+    CHECK(loaded.autoBackup == defaults.autoBackup);
+    CHECK(loaded.backupsToKeep == defaults.backupsToKeep);
+    CHECK(loaded.uiScale == defaults.uiScale);
+    CHECK(loaded.language == defaults.language);
+    CHECK(loaded.gameSort == defaults.gameSort);
+    CHECK_FALSE(loaded.hideSystemSaves);
+    REQUIRE(loaded.saveLocations.size() == 1);
+    CHECK(loaded.saveLocations[0].platform == "pc");
+    REQUIRE(loaded.repos.size() == 1);
+    CHECK(loaded.repos[0].enabled);
+    CHECK(st::loadSettings(path).backupsToKeep == 10);
+    test::writeFile(path, R"({"backups_to_keep": 99999999999})");
+    CHECK(st::loadSettings(path).backupsToKeep == 10);
 }
 
 TEST_CASE("qr codes encode urls") {

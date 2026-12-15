@@ -18,6 +18,8 @@ shaderProgram_s shader;
 int projectionLocation = -1;
 ImDrawVert* vertices = nullptr;
 ImDrawIdx* indices = nullptr;
+std::size_t usedVertices = 0;
+std::size_t usedIndices = 0;
 
 int nextPowerOfTwo(int value) {
     int result = 8;
@@ -147,32 +149,33 @@ void ImGui_ImplCitro3D_Shutdown() {
     shaderLibrary = nullptr;
 }
 
+void ImGui_ImplCitro3D_NewFrame() {
+    usedVertices = 0;
+    usedIndices = 0;
+}
+
 void ImGui_ImplCitro3D_RenderDrawData(ImDrawData* drawData, float screenWidth, float screenHeight) {
     if (drawData->Textures)
         for (ImTextureData* data : *drawData->Textures)
             if (data->Status != ImTextureStatus_OK) updateTexture(data);
-    if (drawData->TotalVtxCount == 0) return;
-    if (static_cast<std::size_t>(drawData->TotalVtxCount) > kMaxVertices ||
-        static_cast<std::size_t>(drawData->TotalIdxCount) > kMaxIndices)
-        return;
+    if (drawData->TotalVtxCount == 0 || !vertices) return;
 
     setupState(screenWidth, screenHeight);
-
-    std::size_t vertexOffset = 0;
-    std::size_t indexOffset = 0;
-    for (const ImDrawList* list : drawData->CmdLists) {
-        std::memcpy(vertices + vertexOffset, list->VtxBuffer.Data, list->VtxBuffer.Size * sizeof(ImDrawVert));
-        std::memcpy(indices + indexOffset, list->IdxBuffer.Data, list->IdxBuffer.Size * sizeof(ImDrawIdx));
-        vertexOffset += list->VtxBuffer.Size;
-        indexOffset += list->IdxBuffer.Size;
-    }
-    GSPGPU_FlushDataCache(vertices, vertexOffset * sizeof(ImDrawVert));
-    GSPGPU_FlushDataCache(indices, indexOffset * sizeof(ImDrawIdx));
-
     const ImVec2 origin = drawData->DisplayPos;
-    vertexOffset = 0;
-    indexOffset = 0;
     for (const ImDrawList* list : drawData->CmdLists) {
+        // A list that no longer fits is left out rather than dropping the whole frame.
+        const auto vertexCount = static_cast<std::size_t>(list->VtxBuffer.Size);
+        const auto indexCount = static_cast<std::size_t>(list->IdxBuffer.Size);
+        if (usedVertices + vertexCount > kMaxVertices || usedIndices + indexCount > kMaxIndices) continue;
+        ImDrawVert* listVertices = vertices + usedVertices;
+        ImDrawIdx* listIndices = indices + usedIndices;
+        usedVertices += vertexCount;
+        usedIndices += indexCount;
+        std::memcpy(listVertices, list->VtxBuffer.Data, vertexCount * sizeof(ImDrawVert));
+        std::memcpy(listIndices, list->IdxBuffer.Data, indexCount * sizeof(ImDrawIdx));
+        GSPGPU_FlushDataCache(listVertices, vertexCount * sizeof(ImDrawVert));
+        GSPGPU_FlushDataCache(listIndices, indexCount * sizeof(ImDrawIdx));
+
         for (const ImDrawCmd& command : list->CmdBuffer) {
             if (command.UserCallback) {
                 if (command.UserCallback == ImDrawCallback_ResetRenderState) setupState(screenWidth, screenHeight);
@@ -193,13 +196,10 @@ void ImGui_ImplCitro3D_RenderDrawData(ImDrawData* drawData, float screenWidth, f
 
             C3D_BufInfo* buffers = C3D_GetBufInfo();
             BufInfo_Init(buffers);
-            BufInfo_Add(buffers, vertices + vertexOffset + command.VtxOffset, sizeof(ImDrawVert), 3, 0x210);
+            BufInfo_Add(buffers, listVertices + command.VtxOffset, sizeof(ImDrawVert), 3, 0x210);
             C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(command.ElemCount),
-                             sizeof(ImDrawIdx) == 2 ? C3D_UNSIGNED_SHORT : C3D_UNSIGNED_BYTE,
-                             indices + indexOffset + command.IdxOffset);
+                             sizeof(ImDrawIdx) == 2 ? C3D_UNSIGNED_SHORT : C3D_UNSIGNED_BYTE, listIndices + command.IdxOffset);
         }
-        vertexOffset += list->VtxBuffer.Size;
-        indexOffset += list->IdxBuffer.Size;
     }
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
 }

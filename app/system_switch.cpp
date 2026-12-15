@@ -12,7 +12,7 @@ namespace {
 
 class SwitchSystem : public System {
 public:
-    SwitchSystem() {
+    explicit SwitchSystem(std::string appPath) : appPath_(std::move(appPath)) {
         socketInitializeDefault();
         plInitialize(PlServiceType_User);
         setInitialize();
@@ -118,7 +118,7 @@ public:
         return language.empty() ? "en" : language;
     }
 
-    std::filesystem::path appPath() const override { return "sdmc:/switch/SaveTinker/SaveTinker.nro"; }
+    std::filesystem::path appPath() const override { return appPath_; }
     bool hasTouchKeyboard() const override { return true; }
 
     std::vector<std::string> defaultSaveFolders() const override {
@@ -138,10 +138,11 @@ public:
     }
 
     void requestRestart() override {
-        envSetNextLoad(appPath().string().c_str(), appPath().string().c_str());
+        envSetNextLoad(appPath_.c_str(), appPath_.c_str());
     }
 
 private:
+    std::string appPath_;
     PadState pad_{};
     u64 ignoredButtons_ = 0;
     bool appletMode_ = false;
@@ -149,8 +150,12 @@ private:
 
 }
 
-std::unique_ptr<System> createSystem(int, char**) {
-    return std::make_unique<SwitchSystem>();
+// The homebrew menu passes the full path of the running .nro, sometimes without the "sdmc:" prefix.
+std::unique_ptr<System> createSystem(int argc, char** argv) {
+    std::string path = argc > 0 && argv[0] ? argv[0] : "";
+    if (path.starts_with("/")) path = "sdmc:" + path;
+    if (!path.starts_with("sdmc:/") || !path.ends_with(".nro")) path = "sdmc:/switch/SaveTinker/SaveTinker.nro";
+    return std::make_unique<SwitchSystem>(path);
 }
 
 }

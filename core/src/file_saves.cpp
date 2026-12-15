@@ -239,9 +239,10 @@ std::vector<FileSavePlatform::Found> FileSavePlatform::scan() const {
                 entry.title.name = identity->title.empty() ? stem : identity->title;
                 entry.title.publisher = identity->gameCode + "  \xC2\xB7  " + it->path().filename().string();
             } else {
-                // Without a ROM the game is unknown; the file name keeps the id stable.
+                // Without a ROM the game is unknown. The id comes from the full path so that two files with one
+                // name in different folders do not share a title or its backups.
                 entry.title.platform = "file";
-                entry.title.titleId = std::format("FFFFFFFF{:08X}", crc32(ByteView(reinterpret_cast<const std::uint8_t*>(stem.data()), stem.size())));
+                entry.title.titleId = std::format("FFFFFFFF{:08X}", crc32(ByteView(reinterpret_cast<const std::uint8_t*>(canonical.data()), canonical.size())));
                 entry.title.name = stem;
                 entry.title.publisher = it->path().filename().string();
             }

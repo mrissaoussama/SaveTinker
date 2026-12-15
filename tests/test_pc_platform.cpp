@@ -83,3 +83,21 @@ TEST_CASE("relative paths work on device style roots") {
     CHECK(st::relativePath("sdmc:/switch/x/a.lua", "sdmc:/switch/x") == "a.lua");
     CHECK(st::relativePath("/tmp/save/a/b.bin", "/tmp/save") == "a/b.bin");
 }
+
+TEST_CASE("cache saves keep one slot per index") {
+    st::SaveInfo first{"0100ABCD00000000", st::SaveKind::Cache};
+    st::SaveInfo second = first;
+    second.saveDataIndex = 2;
+    CHECK(first.slotName() == "cache");
+    CHECK(second.slotName() == "cache-2");
+
+    test::TempDir dir;
+    makeConsole(dir.path());
+    test::writeFile(dir.path() / "saves/0100ABCD00000000/cache-2/data.bin", "c");
+    st::PcPlatform platform(dir.path());
+    const auto saves = platform.saves();
+    const auto cache = std::ranges::find(saves, st::SaveKind::Cache, &st::SaveInfo::kind);
+    REQUIRE(cache != saves.end());
+    CHECK(cache->saveDataIndex == 2);
+    CHECK(platform.mount(*cache).has_value());
+}

@@ -27,6 +27,7 @@ private:
     struct JournalSizes {
         std::uint64_t account = 0;
         std::uint64_t device = 0;
+        std::uint64_t cache = 0;
     };
     std::map<std::string, JournalSizes> journalSizes_;
     bool accountReady_ = false;

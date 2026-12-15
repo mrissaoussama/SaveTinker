@@ -66,6 +66,11 @@ TEST_CASE("utf8 to utf16 rejects malformed input") {
     CHECK_THROWS(st::utf8ToUtf16("\xC3"));
     CHECK_THROWS(st::utf8ToUtf16("\xFF"));
     CHECK(st::utf8ToUtf16("\xC3\xA9") == u"é");
+    CHECK_THROWS(st::utf8ToUtf16("\xC0\xAF"));
+    CHECK_THROWS(st::utf8ToUtf16("\xE0\x80\xAF"));
+    CHECK_THROWS(st::utf8ToUtf16("\xED\xA0\x80"));
+    CHECK_THROWS(st::utf8ToUtf16("\xF4\x90\x80\x80"));
+    CHECK(st::utf8ToUtf16("\xF0\x9F\x98\x80").size() == 2);
 }
 
 TEST_CASE("finds byte patterns") {

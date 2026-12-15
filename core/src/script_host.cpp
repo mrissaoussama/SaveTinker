@@ -1,6 +1,7 @@
 #include "savetinker/script_host.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -55,9 +56,26 @@ ModuleLoader packageModuleLoader(fs::path editorDir, std::vector<fs::path> depen
     };
 }
 
+// Windows opens a device for NUL, CON and the like whatever the extension, and trims trailing dots and spaces.
+static bool isWindowsSpecialName(std::string_view name) {
+    if (name.empty() || name == "." || name == "..") return false;
+    if (name.back() == '.' || name.back() == ' ') return true;
+    std::string stem(name.substr(0, name.find('.')));
+    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+    for (auto& c : stem) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (const char* device : {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"})
+        if (stem == device) return true;
+    return stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '0' && stem[3] <= '9';
+}
+
 bool isSafeRelativePath(std::string_view path) {
     if (path.empty() || path.front() == '/' || path.find('\\') != std::string_view::npos || path.find(':') != std::string_view::npos)
         return false;
+    for (std::size_t start = 0; start <= path.size();) {
+        const auto end = std::min(path.find('/', start), path.size());
+        if (isWindowsSpecialName(path.substr(start, end - start))) return false;
+        start = end + 1;
+    }
     try {
         const fs::path normalized = fs::path(path).lexically_normal();
         return !normalized.empty() && *normalized.begin() != "..";
@@ -85,6 +103,8 @@ struct ScriptHost::Impl {
     lua_State* L = nullptr;
     std::size_t memoryUsed = 0;
     std::uint64_t instructionsUsed = 0;
+    bool limitReached = false;
+    int callDepth = 0;
     std::vector<LogEntry> log;
 
     Impl(Document& doc, ScriptContext ctx, ModuleLoader load, ScriptLimits lim)
@@ -111,11 +131,20 @@ struct ScriptHost::Impl {
         return resized;
     }
 
+    // Once the limit trips, every instruction errors until the top-level call returns, so pcall and
+    // coroutines cannot swallow it. Threads inherit the hook from the thread that created them.
     static void countInstructions(lua_State* L, lua_Debug*) {
         auto& self = from(L);
-        self.instructionsUsed += kHookInterval;
-        if (self.instructionsUsed > self.limits.instructionsPerCall)
-            luaL_error(L, "script took too long (instruction limit reached)");
+        if (!self.limitReached) {
+            const int count = lua_gethookcount(L);
+            if (count != kHookInterval) lua_sethook(L, &countInstructions, LUA_MASKCOUNT, kHookInterval);
+            self.instructionsUsed += static_cast<std::uint64_t>(count);
+            if (self.instructionsUsed <= self.limits.instructionsPerCall) return;
+            self.limitReached = true;
+            lua_sethook(self.L, &countInstructions, LUA_MASKCOUNT, 1);
+        }
+        if (lua_gethookcount(L) != 1) lua_sethook(L, &countInstructions, LUA_MASKCOUNT, 1);
+        luaL_error(L, "script took too long (instruction limit reached)");
     }
 
     static int messageHandler(lua_State* L) {
@@ -337,17 +366,28 @@ struct ScriptHost::Impl {
     }
 
     std::expected<void, std::string> protectedCall(int argumentCount, int resultCount) {
-        instructionsUsed = 0;
+        // Nested calls (C++ called back from Lua) share the budget of the outermost call.
+        const bool topLevel = callDepth == 0;
+        if (topLevel) resetLimit();
         const int functionIndex = lua_gettop(L) - argumentCount;
         lua_pushcfunction(L, messageHandler);
         lua_insert(L, functionIndex);
+        ++callDepth;
         const int status = lua_pcall(L, argumentCount, resultCount, functionIndex);
+        --callDepth;
         lua_remove(L, functionIndex);
+        if (topLevel) resetLimit();
         if (status == LUA_OK) return {};
         std::string message = lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown script error";
         if (status == LUA_ERRMEM) message = "script ran out of memory";
         lua_pop(L, 1);
         return std::unexpected(std::move(message));
+    }
+
+    void resetLimit() {
+        instructionsUsed = 0;
+        limitReached = false;
+        lua_sethook(L, &countInstructions, LUA_MASKCOUNT, kHookInterval);
     }
 
     std::expected<void, std::string> load(std::string_view code, const std::string& chunkName) {
@@ -389,11 +429,20 @@ std::expected<std::string, std::string> ScriptHost::evaluate(std::string_view co
 }
 
 std::expected<void, std::string> ScriptHost::loadEntry() {
-    std::string moduleName = impl_->context.editor.entry;
-    if (moduleName.ends_with(".lua")) moduleName.resize(moduleName.size() - 4);
-    std::ranges::replace(moduleName, '/', '.');
-    const auto code = impl_->loader(moduleName);
-    if (!code) return std::unexpected("entry script '" + impl_->context.editor.entry + "' not found");
+    const auto& entry = impl_->context.editor.entry;
+    // The entry is a file path. Hosts without a data loader fall back to the module loader, which only
+    // maps paths whose name has no other dots ("main.v2.lua" would become "main/v2.lua").
+    std::optional<std::string> code;
+    if (impl_->dataLoader) code = impl_->dataLoader(entry);
+    if (!code) {
+        std::string moduleName = entry;
+        if (moduleName.ends_with(".lua")) moduleName.resize(moduleName.size() - 4);
+        if (moduleName.find('.') == std::string::npos) {
+            std::ranges::replace(moduleName, '/', '.');
+            code = impl_->loader(moduleName);
+        }
+    }
+    if (!code) return std::unexpected("entry script '" + entry + "' not found");
     if (auto loaded = impl_->load(*code, "@" + impl_->context.editor.entry); !loaded) return loaded;
     return impl_->protectedCall(0, 0);
 }

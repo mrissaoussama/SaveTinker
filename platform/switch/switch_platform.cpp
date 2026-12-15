@@ -1,6 +1,8 @@
 #include "switch_platform.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <format>
@@ -43,6 +45,14 @@ bool unpackTitles([[maybe_unused]] NacpStruct& nacp) {
 #endif
 }
 constexpr std::uint64_t kFallbackChunkSize = 512 * 1024;
+// BCAT saves have no journal size in the NACP and are small.
+constexpr std::uint64_t kBcatChunkSize = 128 * 1024;
+constexpr std::uint64_t kSaveBlock = 0x4000;
+constexpr std::uint64_t kExtendStep = 1 << 20;
+
+std::uint64_t alignUp(std::uint64_t value, std::uint64_t alignment) {
+    return (value + alignment - 1) / alignment * alignment;
+}
 
 std::string formatResult(Result rc) {
     return std::format("0x{:X} ({}-{})", rc, R_MODULE(rc) + 2000, R_DESCRIPTION(rc));
@@ -86,27 +96,109 @@ FsSaveDataType typeFromKind(SaveKind kind) {
     case SaveKind::Bcat: return FsSaveDataType_Bcat;
     case SaveKind::Cache: return FsSaveDataType_Cache;
     case SaveKind::System: return FsSaveDataType_System;
+    default: break;
     }
     return FsSaveDataType_Account;
 }
 
+// Holds off HOME and auto sleep while a save is written; nested guards leave the outer one in charge.
+class WriteGuard {
+public:
+    WriteGuard() {
+        if (depth++ > 0) return;
+        bool disabled = false;
+        restoreSleep = R_SUCCEEDED(appletIsAutoSleepDisabled(&disabled)) && !disabled &&
+                       R_SUCCEEDED(appletSetAutoSleepDisabled(true));
+        homeBlocked = R_SUCCEEDED(appletBeginBlockingHomeButton(0));
+    }
+    ~WriteGuard() {
+        if (--depth > 0) return;
+        if (homeBlocked) appletEndBlockingHomeButton();
+        if (restoreSleep) appletSetAutoSleepDisabled(false);
+    }
+    WriteGuard(const WriteGuard&) = delete;
+    WriteGuard& operator=(const WriteGuard&) = delete;
+
+private:
+    static inline int depth = 0;
+    static inline bool restoreSleep = false;
+    static inline bool homeBlocked = false;
+};
+
 // Every save goes through the one device name, so only one may be open at a time: a second mount would fail,
 // and closing either would unmount the other.
-bool saveMounted = false;
+std::atomic<bool> saveMounted{false};
+
+Result openSave(const FsSaveDataAttribute& attribute, FsSaveDataSpaceId space) {
+    FsFileSystem fileSystem;
+    if (const Result rc = fsOpenSaveDataFileSystem(&fileSystem, space, &attribute); R_FAILED(rc)) return rc;
+    if (fsdevMountDevice(kMountName, fileSystem) == -1) {
+        fsFsClose(&fileSystem);
+        return MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
+    }
+    return 0;
+}
 
 class SwitchSaveMount : public DirectorySaveMount {
 public:
-    explicit SwitchSaveMount(std::uint64_t chunkSize)
+    SwitchSaveMount(const SaveInfo& save, FsSaveDataAttribute attribute, std::uint64_t chunkSize)
         : DirectorySaveMount(std::string(kMountName) + ":/", [] {
               if (const Result rc = fsdevCommitDevice(kMountName); R_FAILED(rc))
                   throw std::runtime_error("commit failed: " + formatResult(rc));
-          }, chunkSize) {
-        saveMounted = true;
-    }
+          }, chunkSize),
+          attribute_(attribute), space_(static_cast<FsSaveDataSpaceId>(save.saveDataSpaceId)), saveDataId_(save.saveDataId),
+          size_(save.size), journalSize_(save.journalSize) {}
     ~SwitchSaveMount() override {
-        fsdevUnmountDevice(kMountName);
+        if (mounted_) fsdevUnmountDevice(kMountName);
         saveMounted = false;
     }
+
+    void write(const std::string& path, ByteView data) override {
+        const WriteGuard guard;
+        DirectorySaveMount::write(path, data);
+    }
+    void commit() override {
+        const WriteGuard guard;
+        DirectorySaveMount::commit();
+    }
+
+protected:
+    // A save is created with a fixed size. When a file grows past the free space, the save is extended (as JKSV
+    // does) before anything is written, or the write is refused.
+    void makeRoom(std::uint64_t oldSize, std::uint64_t newSize) override {
+        const std::uint64_t growth = alignUp(newSize, kSaveBlock) - std::min(alignUp(oldSize, kSaveBlock), alignUp(newSize, kSaveBlock));
+        if (growth == 0) return;
+        const std::uint64_t free = freeSpace();
+        if (growth <= free) return;
+        if (journalSize_ == 0 || saveDataId_ == 0)
+            throw std::runtime_error(std::format("not enough room in the save ({} KB more needed)", (growth - free + 1023) / 1024));
+        const std::uint64_t target = alignUp(size_ + growth - free, kExtendStep);
+        commit();
+        fsdevUnmountDevice(kMountName);
+        mounted_ = false;
+        const Result extended = fsExtendSaveDataFileSystem(space_, saveDataId_, static_cast<s64>(target), static_cast<s64>(journalSize_));
+        if (const Result rc = openSave(attribute_, space_); R_FAILED(rc))
+            throw std::runtime_error("cannot reopen the save: " + formatResult(rc));
+        mounted_ = true;
+        if (R_FAILED(extended)) throw std::runtime_error("the save is full and cannot grow: " + formatResult(extended));
+        size_ = target;
+        if (growth > freeSpace()) throw std::runtime_error("the save is still too small after growing it");
+    }
+
+private:
+    std::uint64_t freeSpace() const {
+        FsFileSystem* fileSystem = fsdevGetDeviceFileSystem(kMountName);
+        s64 free = 0;
+        if (!fileSystem || R_FAILED(fsFsGetFreeSpace(fileSystem, "/", &free)) || free < 0) return 0;
+        return static_cast<std::uint64_t>(free);
+    }
+
+    FsSaveDataAttribute attribute_;
+    FsSaveDataSpaceId space_;
+    std::uint64_t saveDataId_;
+    std::uint64_t size_;
+    std::uint64_t journalSize_;
+    bool mounted_ = true;
 };
 
 }
@@ -185,7 +277,8 @@ std::vector<TitleInfo> SwitchPlatform::titles() {
                 if (controlSize > sizeof(NacpStruct))
                     title.icon.assign(control->icon, control->icon + (controlSize - sizeof(NacpStruct)));
                 journalSizes_[title.titleId] = {control->nacp.user_account_save_data_journal_size,
-                                                control->nacp.device_save_data_journal_size};
+                                                control->nacp.device_save_data_journal_size,
+                                                control->nacp.cache_storage_journal_size};
             }
             NsApplicationContentMetaStatus metas[64];
             s32 metaCount = 0;
@@ -203,27 +296,38 @@ std::vector<TitleInfo> SwitchPlatform::titles() {
 
 std::vector<SaveInfo> SwitchPlatform::saves() {
     std::vector<SaveInfo> result;
-    FsSaveDataInfoReader reader;
-    if (R_FAILED(fsOpenSaveDataInfoReader(&reader, FsSaveDataSpaceId_User))) return result;
-    FsSaveDataInfo infos[32];
-    while (true) {
-        s64 count = 0;
-        if (R_FAILED(fsSaveDataInfoReaderRead(&reader, infos, 32, &count)) || count <= 0) break;
-        for (s64 i = 0; i < count; ++i) {
-            const auto kind = kindFromType(infos[i].save_data_type);
-            if (!kind) continue;
-            SaveInfo save;
-            save.titleId = formatTitleId(infos[i].application_id);
-            save.kind = *kind;
-            if (*kind == SaveKind::Account) save.userId = formatUserId(infos[i].uid);
-            save.size = infos[i].size;
-            save.saveDataId = infos[i].save_data_id;
-            if (auto sizes = journalSizes_.find(save.titleId); sizes != journalSizes_.end())
-                save.journalSize = *kind == SaveKind::Account ? sizes->second.account : sizes->second.device;
-            result.push_back(std::move(save));
+    // Cache storage may sit on the SD card instead of the system memory.
+    for (const auto space : {FsSaveDataSpaceId_User, FsSaveDataSpaceId_SdUser}) {
+        FsSaveDataInfoReader reader;
+        if (R_FAILED(fsOpenSaveDataInfoReader(&reader, space))) continue;
+        FsSaveDataInfo infos[32];
+        while (true) {
+            s64 count = 0;
+            if (R_FAILED(fsSaveDataInfoReaderRead(&reader, infos, 32, &count)) || count <= 0) break;
+            for (s64 i = 0; i < count; ++i) {
+                const auto kind = kindFromType(infos[i].save_data_type);
+                if (!kind || (space == FsSaveDataSpaceId_SdUser && *kind != SaveKind::Cache)) continue;
+                SaveInfo save;
+                save.titleId = formatTitleId(infos[i].application_id);
+                save.kind = *kind;
+                if (*kind == SaveKind::Account) save.userId = formatUserId(infos[i].uid);
+                save.size = infos[i].size;
+                save.saveDataId = infos[i].save_data_id;
+                save.saveDataSpaceId = infos[i].save_data_space_id;
+                save.saveDataIndex = infos[i].save_data_index;
+                if (auto sizes = journalSizes_.find(save.titleId); sizes != journalSizes_.end()) {
+                    switch (*kind) {
+                    case SaveKind::Account: save.journalSize = sizes->second.account; break;
+                    case SaveKind::Device: save.journalSize = sizes->second.device; break;
+                    case SaveKind::Cache: save.journalSize = sizes->second.cache; break;
+                    default: break;
+                    }
+                }
+                result.push_back(std::move(save));
+            }
         }
+        fsSaveDataInfoReaderClose(&reader);
     }
-    fsSaveDataInfoReaderClose(&reader);
     return result;
 }
 
@@ -242,51 +346,61 @@ std::optional<std::string> SwitchPlatform::runningTitleId() {
 std::expected<std::unique_ptr<SaveMount>, std::string> SwitchPlatform::mount(const SaveInfo& save) {
     if (auto running = runningTitleId(); running && (running->empty() || *running == save.titleId))
         return std::unexpected("the game is still running; close it from the HOME menu first");
-    if (saveMounted) return std::unexpected("another save is still open");
+    if (saveMounted.exchange(true)) return std::unexpected("another save is still open");
 
     FsSaveDataAttribute attribute{};
     attribute.application_id = parseTitleId(save.titleId);
     attribute.save_data_type = typeFromKind(save.kind);
     if (save.kind == SaveKind::Account) attribute.uid = parseUserId(save.userId);
+    if (save.kind == SaveKind::Cache) attribute.save_data_index = save.saveDataIndex;
 
-    FsFileSystem fileSystem;
-    const Result rc = fsOpenSaveDataFileSystem(&fileSystem, FsSaveDataSpaceId_User, &attribute);
-    if (R_FAILED(rc)) return std::unexpected("cannot open save data: " + formatResult(rc));
-    if (fsdevMountDevice(kMountName, fileSystem) == -1) {
-        fsFsClose(&fileSystem);
-        return std::unexpected("cannot mount save data");
+    const auto space = static_cast<FsSaveDataSpaceId>(save.saveDataSpaceId);
+    if (const Result rc = openSave(attribute, space); R_FAILED(rc)) {
+        saveMounted = false;
+        return std::unexpected("cannot open save data: " + formatResult(rc));
     }
 
-    const std::uint64_t chunkSize = save.journalSize > 0 ? save.journalSize / 2 : kFallbackChunkSize;
-    return std::make_unique<SwitchSaveMount>(chunkSize);
+    std::uint64_t chunkSize = save.journalSize > 0 ? save.journalSize / 2 : kFallbackChunkSize;
+    if (save.kind == SaveKind::Bcat) chunkSize = kBcatChunkSize;
+    return std::make_unique<SwitchSaveMount>(save, attribute, chunkSize);
 }
 
 namespace {
 
+// Game files stay mounted while an editor holds them, so each mount takes a free device name.
+std::array<std::atomic<bool>, 8> romfsSlots{};
+
 class RomfsGameData : public DirectoryGameData {
 public:
-    explicit RomfsGameData(std::string device) : DirectoryGameData(device + ":/"), device_(std::move(device)) {}
-    ~RomfsGameData() override { romfsUnmount(device_.c_str()); }
+    RomfsGameData(std::string device, std::size_t slot)
+        : DirectoryGameData(device + ":/"), device_(std::move(device)), slot_(slot) {}
+    ~RomfsGameData() override {
+        romfsUnmount(device_.c_str());
+        romfsSlots[slot_].store(false);
+    }
 
 private:
     std::string device_;
+    std::size_t slot_;
 };
 
 }
 
 std::expected<std::shared_ptr<GameData>, std::string> SwitchPlatform::openGameData(const std::string& titleId) {
-    static int mounts = 0;
-    const std::string device = "stgame" + std::to_string(mounts++ % 8);
-    romfsUnmount(device.c_str());
+    std::size_t slot = 0;
+    while (slot < romfsSlots.size() && romfsSlots[slot].exchange(true)) ++slot;
+    if (slot == romfsSlots.size()) return std::unexpected("too many game files open");
+    const std::string device = "stgame" + std::to_string(slot);
     // LayeredFS mods live on the SD card; the game reads them in place of its own files, so editors should too.
     const std::vector<std::filesystem::path> mods{std::format("sdmc:/atmosphere/contents/{}/romfs", titleId)};
     if (const Result rc = romfsMountDataStorageFromProgram(parseTitleId(titleId), device.c_str()); R_FAILED(rc)) {
+        romfsSlots[slot].store(false);
         const auto reason = std::format("cannot open the game files (error 0x{:X})", rc);
         auto modded = withModFolders(std::make_shared<UnavailableGameData>(reason), mods);
         if (std::dynamic_pointer_cast<UnavailableGameData>(modded)) return std::unexpected(reason);
         return modded;
     }
-    return withModFolders(std::make_shared<RomfsGameData>(device), mods);
+    return withModFolders(std::make_shared<RomfsGameData>(device, slot), mods);
 }
 
 }

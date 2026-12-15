@@ -8,6 +8,7 @@
 #include "cacert_pem.h"
 #include "ctr_platform.hpp"
 #include "system.hpp"
+#include "touch_panel_3ds.hpp"
 
 namespace app {
 
@@ -17,7 +18,7 @@ constexpr std::size_t kSocketBufferSize = 0x100000;
 
 class CtrSystem : public System {
 public:
-    CtrSystem() {
+    explicit CtrSystem(std::filesystem::path appPath) : appPath_(std::move(appPath)) {
         socketBuffer_ = static_cast<u32*>(memalign(0x1000, kSocketBufferSize));
         socketsReady_ = socketBuffer_ && R_SUCCEEDED(socInit(socketBuffer_, kSocketBufferSize));
         cfgReady_ = R_SUCCEEDED(cfguInit());
@@ -51,7 +52,7 @@ public:
 
     void updateInput() override {
         hidScanInput();
-        u32 held = hidKeysHeld();
+        u32 held = hidKeysHeld() | touch_panel::heldKeys();
         // Buttons still down from the system keyboard stay ignored until released.
         ignoredButtons_ &= held;
         held &= ~ignoredButtons_;
@@ -92,7 +93,7 @@ public:
         return codes[language];
     }
 
-    std::filesystem::path appPath() const override { return "sdmc:/3ds/SaveTinker/SaveTinker.3dsx"; }
+    std::filesystem::path appPath() const override { return appPath_; }
     bool hasTouchKeyboard() const override { return true; }
     bool usesKeyboard() const override { return false; }
 
@@ -101,6 +102,7 @@ public:
     }
 
 private:
+    std::filesystem::path appPath_;
     u32* socketBuffer_ = nullptr;
     bool socketsReady_ = false;
     bool cfgReady_ = false;
@@ -109,8 +111,11 @@ private:
 
 }
 
-std::unique_ptr<System> createSystem(int, char**) {
-    return std::make_unique<CtrSystem>();
+// The homebrew menu passes the full path of the running .3dsx; 3dslink and others may not.
+std::unique_ptr<System> createSystem(int argc, char** argv) {
+    std::string path = argc > 0 && argv[0] ? argv[0] : "";
+    if (!path.starts_with("sdmc:/") || !path.ends_with(".3dsx")) path = "sdmc:/3ds/SaveTinker/SaveTinker.3dsx";
+    return std::make_unique<CtrSystem>(path);
 }
 
 }

@@ -434,3 +434,34 @@ TEST_CASE("images take encoded files or raw pixels") {
     CHECK_FALSE(st::pixelsToTga(st::Bytes(3), 1, 1, "rgba8").has_value());
     CHECK_FALSE(st::pixelsToTga(st::Bytes(4), 1, 1, "yuv").has_value());
 }
+
+TEST_CASE("ui metatables are locked and finalizers cannot be called by scripts") {
+    Fixture f(R"(
+        function build(ui, save)
+            local s = ui:state("n", 1)
+            ui:label{ label = "Builder", value = tostring(getmetatable(ui)) }
+            ui:label{ label = "State", value = tostring(getmetatable(s)) }
+            ui:label{ label = "Gc", value = tostring(pcall(function() getmetatable(ui).__gc(ui) end)) }
+            ui:label{ label = "After", value = s:get() }
+        end
+    )");
+    CHECK(f.node("Builder").display == "locked");
+    CHECK(f.node("State").display == "locked");
+    CHECK(f.node("Gc").display == "false");
+    CHECK(f.node("After").display == "1");
+}
+
+TEST_CASE("an error caught inside a section does not leave the section open") {
+    Fixture f(R"(
+        function build(ui, save)
+            local ok = pcall(function()
+                ui:section("Broken", function(s) s:label{ label = "Inside", value = 1 } error("boom") end)
+            end)
+            ui:label{ label = "Caught", value = tostring(ok) }
+            ui:label{ label = "Outside", value = 2 }
+        end
+    )");
+    CHECK(f.node("Caught").display == "false");
+    CHECK(f.has("Outside"));
+    CHECK_FALSE(f.has("Broken"));
+}

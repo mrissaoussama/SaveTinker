@@ -277,6 +277,11 @@ std::array<std::uint8_t, 32> hmacSha256(ByteView key, ByteView data) {
 std::expected<Bytes, std::string> pbkdf2(HashKind kind, ByteView password, ByteView salt, std::uint32_t iterations, std::size_t length) {
     if (iterations == 0 || iterations > 1000000) return std::unexpected("iterations must be 1-1000000");
     if (length == 0 || length > 1024) return std::unexpected("length must be 1-1024");
+    // Scripts call this and the instruction limit does not cover C code, so cap the total work.
+    constexpr std::uint64_t kMaxWork = 1000000;
+    const std::size_t hashSize = kind == HashKind::Sha1 ? 20 : 32;
+    const std::uint64_t blocks = (length + hashSize - 1) / hashSize;
+    if (blocks * iterations > kMaxWork) return std::unexpected("too many iterations for this length");
     Bytes out;
     for (std::uint32_t block = 1; out.size() < length; ++block) {
         Bytes input(salt.begin(), salt.end());

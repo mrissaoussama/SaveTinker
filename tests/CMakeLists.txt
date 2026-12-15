@@ -17,6 +17,7 @@ add_executable(savetinker_tests
     test_game_data.cpp
     test_game_info.cpp
     test_i18n.cpp
+    test_lua_modules.cpp
     test_manifest.cpp
     test_network.cpp
     test_pc_platform.cpp
@@ -38,3 +39,9 @@ add_test(NAME cli_run_sample COMMAND savetinker-cli run ${PROJECT_SOURCE_DIR}/ex
     ${PROJECT_SOURCE_DIR}/examples/console/saves/0100000000001000/account-00000000000000010000000000000001
     --set Player/Gold=4321)
 set_tests_properties(cli_run_sample PROPERTIES PASS_REGULAR_EXPRESSION "Gold = 4321")
+
+# A library has no entry script, so `run` must refuse it instead of crashing.
+set(CLI_LIBRARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli-library)
+file(WRITE ${CLI_LIBRARY_DIR}/manifest.json "{\"id\": \"test.lib\", \"name\": \"Lib\", \"version\": \"1.0.0\", \"kind\": \"library\"}")
+add_test(NAME cli_run_library_refused COMMAND savetinker-cli run ${CLI_LIBRARY_DIR} ${CLI_LIBRARY_DIR}/manifest.json)
+set_tests_properties(cli_run_library_refused PROPERTIES PASS_REGULAR_EXPRESSION "is a library")

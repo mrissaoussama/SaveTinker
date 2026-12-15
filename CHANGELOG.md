@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- DS cartridges: 128 KB EEPROM saves are detected; writes are read back and verified.
+- Backups: manual and original backups are never pruned.
+- Fixed crashes from bad or old settings files.
+- Editor sandbox hardened.
+- 3DS: touch buttons on the bottom screen; Undo works on Old 3DS.
+- Windows: paths with non-ASCII characters work.
+- Switch: saves that need more space are extended before writing.
+- Switch: cache saves on the SD card are listed; each cache index opens its own save.
+- Switch and 3DS: HOME and sleep are blocked while a save is written.
+- Long tasks (backup, restore, import, loading an editor) run in the background with a progress popup.
+- Delete, restore and import dialogs default to Cancel.
+- Added save files get backup slots per path. Backups made before this for added files no longer appear in
+  their list; they are still in the backups folder.
+- Translation updates.
+- Repositories: a broken entry is skipped with a warning instead of rejecting the whole repo.
+- Editors: `st.options(map)`; `st.game.has_dlc` matches full ids exactly and short ids by DLC index.
+- `st.memfile`: `View:setStr`, UTF-16 surrogate pairs, text cut at character boundaries, bounded view cache.
+- `savetinker-cli`: `run` refuses libraries instead of crashing; `pack` keeps unchanged zips byte for byte.
+- `savetinker-cli validate`: unknown platform ids and icons over 64 KB are errors; `.jpeg` and upper-case icon
+  extensions are accepted.
+
 ## 0.2.1
 
 - Windows releases ship only as `SaveTinker-windows.zip`. The standalone exe lacked its DLLs. The in-app

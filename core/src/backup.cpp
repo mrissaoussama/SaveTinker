@@ -1,6 +1,7 @@
 #include "savetinker/backup.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -26,9 +27,37 @@ void writeWholeFile(const fs::path& path, ByteView data) {
     fs::create_directories(path.parent_path());
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    stream.flush();
+    stream.close();
     if (!stream) throw std::runtime_error("cannot write " + path.string());
 }
 
+constexpr std::pair<BackupKind, std::string_view> kKindNames[] = {
+    {BackupKind::Auto, "auto"}, {BackupKind::Manual, "manual"}, {BackupKind::Restore, "restore"}, {BackupKind::Import, "import"}};
+
+std::string stringField(const nlohmann::json& object, const char* key) {
+    auto found = object.find(key);
+    return found != object.end() && found->is_string() ? found->get<std::string>() : std::string();
+}
+
+// Folder names are "<stamp>" or "<stamp>-<n>"; the suffix compares as a number so "-10" follows "-9".
+std::pair<std::string, std::uint64_t> folderOrder(const fs::path& directory) {
+    const std::string name = directory.filename().string();
+    constexpr std::size_t kStampLength = 15;
+    if (name.size() > kStampLength + 1 && name[kStampLength] == '-') {
+        const std::string suffix = name.substr(kStampLength + 1);
+        if (suffix.size() <= 9 && std::ranges::all_of(suffix, [](unsigned char c) { return std::isdigit(c); }))
+            return {name.substr(0, kStampLength), std::stoull(suffix)};
+    }
+    return {name, 1};
+}
+
+}
+
+std::string_view backupKindName(BackupKind kind) {
+    for (const auto& [value, name] : kKindNames)
+        if (value == kind) return name;
+    return "auto";
 }
 
 std::uint64_t BackupRecord::totalSize() const {
@@ -40,41 +69,57 @@ std::uint64_t BackupRecord::totalSize() const {
 BackupManager::BackupManager(fs::path root, Clock clock) : root_(std::move(root)), clock_(std::move(clock)) {}
 
 std::expected<BackupRecord, std::string> BackupManager::create(SaveMount& mount, const SaveInfo& save,
-                                                               const std::string& titleName,
-                                                               const std::string& reason) {
+                                                               const std::string& titleName, const std::string& reason,
+                                                               BackupKind kind) {
+    if (kind == BackupKind::Auto && reason == "manual") kind = BackupKind::Manual;
     const auto now = std::chrono::floor<std::chrono::seconds>(clock_());
     const auto stamp = std::format("{:%Y%m%d-%H%M%S}", now);
     const fs::path slotDir = root_ / save.titleId / save.slotName();
 
-    fs::path directory = slotDir / stamp;
-    for (int suffix = 2; fs::exists(directory); ++suffix) directory = slotDir / std::format("{}-{}", stamp, suffix);
-
     BackupRecord record;
-    record.directory = directory;
     record.titleId = save.titleId;
     record.titleName = titleName;
     record.slot = save.slotName();
     record.createdAt = std::format("{:%Y-%m-%dT%H:%M:%SZ}", now);
     record.reason = reason;
+    record.kind = kind;
+    for (const auto& existing : list(save.titleId, record.slot)) record.sequence = std::max(record.sequence, existing.sequence);
+    ++record.sequence;
 
+    fs::path directory;
     try {
+        directory = slotDir / stamp;
+        for (int suffix = 2; fs::exists(directory); ++suffix) directory = slotDir / std::format("{}-{}", stamp, suffix);
+        record.directory = directory;
+
         for (const auto& entry : mount.listFiles()) {
+            if (!isSafeSavePath(entry.path)) throw std::runtime_error("unsafe path in save: " + entry.path);
             const Bytes content = mount.read(entry.path);
             writeWholeFile(directory / kFilesDir / entry.path, content);
             record.files.push_back({entry.path, content.size(), toHex(sha256(content))});
         }
+        record.emptySave = record.files.empty();
 
         nlohmann::json files = nlohmann::json::array();
         for (const auto& file : record.files)
             files.push_back({{"path", file.path}, {"size", file.size}, {"sha256", file.sha256}});
-        const nlohmann::json meta = {
+        nlohmann::json meta = {
             {"title_id", record.titleId}, {"title_name", record.titleName}, {"slot", record.slot},
-            {"created_at", record.createdAt}, {"reason", record.reason}, {"files", files}};
+            {"created_at", record.createdAt}, {"reason", record.reason}, {"kind", backupKindName(record.kind)},
+            {"sequence", record.sequence}, {"files", files}};
+        if (record.emptySave) meta["empty_save"] = true;
         const auto text = meta.dump(2);
-        writeWholeFile(directory / kRecordFile, ByteView(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+        // The record goes in last, under its final name only once complete: a folder without it is not a backup.
+        const fs::path temporary = directory / (std::string(kRecordFile) + ".tmp");
+        writeWholeFile(temporary, ByteView(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+        fs::rename(temporary, directory / kRecordFile);
+
+        auto stored = readRecord(directory);
+        if (!stored) throw std::runtime_error("the backup record cannot be read back");
+        if (auto valid = verify(*stored); !valid) throw std::runtime_error(valid.error());
     } catch (const std::exception& error) {
         std::error_code ignored;
-        fs::remove_all(directory, ignored);
+        if (!directory.empty()) fs::remove_all(directory, ignored);
         return std::unexpected(std::string("backup failed: ") + error.what());
     }
     return record;
@@ -88,35 +133,59 @@ std::optional<BackupRecord> BackupManager::readRecord(const fs::path& directory)
 
     BackupRecord record;
     record.directory = directory;
-    record.titleId = meta.value("title_id", "");
-    record.titleName = meta.value("title_name", "");
-    record.slot = meta.value("slot", "");
-    record.createdAt = meta.value("created_at", "");
-    record.reason = meta.value("reason", "");
-    if (auto files = meta.find("files"); files != meta.end() && files->is_array()) {
-        for (const auto& file : *files) {
-            if (!file.is_object()) return std::nullopt;
-            BackupFile entry{file.value("path", ""), file.value("size", std::uint64_t{0}), file.value("sha256", "")};
-            // An edited backup.json must not reach outside the backup or the save.
-            if (!isSafeSavePath(entry.path)) return std::nullopt;
-            record.files.push_back(std::move(entry));
-        }
+    record.titleId = stringField(meta, "title_id");
+    record.titleName = stringField(meta, "title_name");
+    record.slot = stringField(meta, "slot");
+    record.createdAt = stringField(meta, "created_at");
+    record.reason = stringField(meta, "reason");
+    // Records from before "kind" existed are automatic unless they were taken by hand.
+    const std::string kind = stringField(meta, "kind");
+    record.kind = kind.empty() && record.reason == "manual" ? BackupKind::Manual : BackupKind::Auto;
+    for (const auto& [value, name] : kKindNames)
+        if (name == kind) record.kind = value;
+    if (auto sequence = meta.find("sequence"); sequence != meta.end() && sequence->is_number_unsigned())
+        record.sequence = sequence->get<std::uint64_t>();
+    if (auto empty = meta.find("empty_save"); empty != meta.end() && empty->is_boolean()) record.emptySave = empty->get<bool>();
+
+    auto files = meta.find("files");
+    if (files == meta.end() || !files->is_array()) return std::nullopt;
+    for (const auto& file : *files) {
+        if (!file.is_object()) return std::nullopt;
+        auto size = file.find("size");
+        if (size == file.end() || !size->is_number_unsigned()) return std::nullopt;
+        BackupFile entry{stringField(file, "path"), size->get<std::uint64_t>(), stringField(file, "sha256")};
+        // An edited backup.json must not reach outside the backup or the save.
+        if (!isSafeSavePath(entry.path) || entry.sha256.empty()) return std::nullopt;
+        record.files.push_back(std::move(entry));
     }
+    if (record.files.empty() != record.emptySave) return std::nullopt;
     return record;
 }
 
 std::vector<BackupRecord> BackupManager::list(const std::string& titleId, const std::string& slot) const {
     std::vector<BackupRecord> records;
     const fs::path titleDir = root_ / titleId;
-    std::error_code error;
-    if (!fs::is_directory(titleDir, error)) return records;
-    for (const auto& slotEntry : fs::directory_iterator(titleDir)) {
-        if (!slotEntry.is_directory()) continue;
-        if (!slot.empty() && slotEntry.path().filename() != slot) continue;
-        for (const auto& backupEntry : fs::directory_iterator(slotEntry.path()))
-            if (auto record = readRecord(backupEntry.path())) records.push_back(std::move(*record));
+    try {
+        std::error_code error;
+        if (!fs::is_directory(titleDir, error)) return records;
+        for (const auto& slotEntry : fs::directory_iterator(titleDir, error)) {
+            std::error_code ignored;
+            if (!slotEntry.is_directory(ignored)) continue;
+            if (!slot.empty() && slotEntry.path().filename() != slot) continue;
+            std::error_code slotError;
+            for (const auto& backupEntry : fs::directory_iterator(slotEntry.path(), slotError))
+                if (auto record = readRecord(backupEntry.path())) records.push_back(std::move(*record));
+        }
+    } catch (const std::exception&) {
+        // An unreadable folder hides the backups it holds; the rest are still listed.
     }
-    std::ranges::sort(records, std::ranges::greater{}, [](const BackupRecord& r) { return r.directory.filename().string(); });
+    // Within a slot the sequence decides, so a clock that went back cannot reorder backups. Records without
+    // one are older than any record with one.
+    const bool oneSlot = !slot.empty();
+    std::ranges::sort(records, [oneSlot](const BackupRecord& a, const BackupRecord& b) {
+        if (oneSlot && a.sequence != b.sequence) return a.sequence > b.sequence;
+        return folderOrder(a.directory) > folderOrder(b.directory);
+    });
     return records;
 }
 
@@ -134,6 +203,8 @@ std::expected<void, std::string> BackupManager::verify(const BackupRecord& recor
 }
 
 std::expected<void, std::string> BackupManager::restore(const BackupRecord& record, SaveMount& mount) const {
+    // A record without files would wipe the save; only one made from an empty save may do that.
+    if (record.files.empty() && !record.emptySave) return std::unexpected("the backup has no files");
     if (auto valid = verify(record); !valid) return valid;
     std::vector<std::pair<std::string, fs::path>> files;
     for (const auto& file : record.files) files.emplace_back(file.path, record.directory / kFilesDir / file.path);
@@ -209,11 +280,26 @@ bool BackupManager::remove(const BackupRecord& record) const {
     return fs::remove_all(record.directory, error) > 0;
 }
 
-std::size_t BackupManager::prune(const std::string& titleId, const std::string& slot, std::size_t keep) const {
-    auto records = list(titleId, slot);
-    std::size_t removed = 0;
-    for (std::size_t i = keep; i < records.size(); ++i)
-        if (remove(records[i])) ++removed;
+std::size_t BackupManager::prune(const std::string& titleId, const std::string& slot, std::size_t keep,
+                                 const fs::path& exclude) const {
+    if (slot.empty()) return 0;
+    const auto records = list(titleId, slot);
+    if (records.empty()) return 0;
+    std::size_t kept = 0, removed = 0;
+    // The oldest backup is the save as it was before SaveTinker first touched it.
+    for (std::size_t i = 0; i + 1 < records.size(); ++i) {
+        const auto& record = records[i];
+        if (record.kind != BackupKind::Auto) continue;
+        if (!exclude.empty() && record.directory == exclude) {
+            ++kept;
+            continue;
+        }
+        if (kept < keep) {
+            ++kept;
+            continue;
+        }
+        if (remove(record)) ++removed;
+    }
     return removed;
 }
 

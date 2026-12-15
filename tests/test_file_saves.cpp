@@ -68,7 +68,11 @@ TEST_CASE("loose save files appear as titles and open as save.bin") {
     const auto save = std::ranges::find(saves, "0000000042504545", &st::SaveInfo::titleId);
     REQUIRE(save != saves.end());
     CHECK(save->kind == st::SaveKind::File);
-    CHECK(save->slotName() == "file-emerald");
+    CHECK(save->slotName().starts_with("file-emerald-"));
+    CHECK(save->slotName().size() == std::string("file-emerald-").size() + 8);
+    st::SaveInfo elsewhere = *save;
+    elsewhere.path = console.path() / "other" / "emerald.sav";
+    CHECK(elsewhere.slotName() != save->slotName());
 
     auto mount = platform.mount(*save);
     REQUIRE(mount.has_value());
@@ -142,4 +146,17 @@ TEST_CASE("added save files keep their names and folders open as they are") {
     REQUIRE((*fileMount)->listFiles().size() == 1);
     CHECK((*fileMount)->listFiles()[0].path == "Slot1.sav");
     CHECK(platform.openGameData(saves[0].titleId).has_value());
+}
+
+TEST_CASE("unknown saves with one name in two folders are separate titles") {
+    test::TempDir console;
+    test::writeFile(console.path() / "titles.json", "[]");
+    test::writeFile(console.path() / "a" / "game.sav", "one");
+    test::writeFile(console.path() / "b" / "game.sav", "two");
+    st::FileSavePlatform platform(std::make_unique<st::PcPlatform>(console.path()));
+    platform.setFolders({console.path() / "a", console.path() / "b"});
+    const auto saves = platform.saves();
+    REQUIRE(saves.size() == 2);
+    CHECK(saves[0].titleId != saves[1].titleId);
+    CHECK(platform.titles().size() == 2);
 }

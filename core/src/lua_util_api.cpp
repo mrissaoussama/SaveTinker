@@ -153,8 +153,12 @@ int hmacSha1Lua(lua_State* L) {
 int pbkdf2Lua(lua_State* L) {
     const auto kind = parseHashKind(checkString(L, 1));
     if (!kind) return luaL_error(L, "%s", kind.error().c_str());
-    auto result = pbkdf2(*kind, asBytes(checkString(L, 2)), asBytes(checkString(L, 3)),
-                         static_cast<std::uint32_t>(luaL_checkinteger(L, 4)), static_cast<std::size_t>(luaL_checkinteger(L, 5)));
+    const lua_Integer iterations = luaL_checkinteger(L, 4);
+    const lua_Integer length = luaL_checkinteger(L, 5);
+    luaL_argcheck(L, iterations > 0 && iterations <= UINT32_MAX, 4, "iterations out of range");
+    luaL_argcheck(L, length > 0 && length <= 1024, 5, "length out of range");
+    auto result = pbkdf2(*kind, asBytes(checkString(L, 2)), asBytes(checkString(L, 3)), static_cast<std::uint32_t>(iterations),
+                         static_cast<std::size_t>(length));
     if (!result) return luaL_error(L, "%s", result.error().c_str());
     pushBytes(L, *result);
     return 1;
@@ -294,7 +298,8 @@ nlohmann::json toJson(lua_State* L, int index, int depth) {
     return nullptr;
 }
 
-void pushJson(lua_State* L, const nlohmann::json& value) {
+void pushJson(lua_State* L, const nlohmann::json& value, int depth) {
+    if (depth > kMaxJsonDepth) luaL_error(L, "JSON nested too deeply");
     luaL_checkstack(L, 4, "JSON nested too deeply");
     switch (value.type()) {
     case nlohmann::json::value_t::null: lua_pushlightuserdata(L, &jsonNullSentinel); break;
@@ -311,7 +316,7 @@ void pushJson(lua_State* L, const nlohmann::json& value) {
         lua_createtable(L, static_cast<int>(value.size()), 0);
         lua_Integer i = 1;
         for (const auto& item : value) {
-            pushJson(L, item);
+            pushJson(L, item, depth + 1);
             lua_rawseti(L, -2, i++);
         }
         break;
@@ -319,7 +324,7 @@ void pushJson(lua_State* L, const nlohmann::json& value) {
     case nlohmann::json::value_t::object: {
         lua_createtable(L, 0, static_cast<int>(value.size()));
         for (const auto& [key, item] : value.items()) {
-            pushJson(L, item);
+            pushJson(L, item, depth + 1);
             lua_setfield(L, -2, key.c_str());
         }
         break;
@@ -332,7 +337,7 @@ int jsonDecode(lua_State* L) {
     const auto text = checkString(L, 1);
     const auto value = nlohmann::json::parse(text, nullptr, false);
     if (value.is_discarded()) return luaL_error(L, "invalid JSON");
-    pushJson(L, value);
+    pushJson(L, value, 0);
     return 1;
 }
 

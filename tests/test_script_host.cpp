@@ -209,6 +209,41 @@ TEST_CASE("runaway scripts hit the instruction limit") {
     CHECK(f.eval("return 1 + 1") == "2");
 }
 
+TEST_CASE("pcall and coroutines cannot swallow the instruction limit") {
+    Fixture f({}, st::ScriptLimits{64u << 20, 100'000});
+    CHECK(f.errorOf("while true do pcall(function() while true do end end) end").find("instruction limit") != std::string::npos);
+    CHECK(f.errorOf(R"(
+        while true do
+            local co = coroutine.create(function() while true do end end)
+            coroutine.resume(co)
+        end
+    )").find("instruction limit") != std::string::npos);
+    CHECK(f.errorOf("while true do xpcall(function() while true do end end, function(e) return e end) end")
+              .find("instruction limit") != std::string::npos);
+    CHECK(f.eval("local n = 0 for i = 1, 1000 do n = n + i end return n") == "500500");
+}
+
+TEST_CASE("deeply nested JSON is refused") {
+    Fixture f;
+    const std::string deep = std::string(500, '[') + std::string(500, ']');
+    CHECK(f.errorOf("st.json.decode('" + deep + "')").find("too deeply") != std::string::npos);
+    const std::string ok = std::string(100, '[') + std::string(100, ']');
+    CHECK(f.eval("return type(st.json.decode('" + ok + "'))") == "table");
+}
+
+TEST_CASE("entry file names may contain dots") {
+    Document document;
+    st::ScriptContext context;
+    context.editor.entry = "main.v2.lua";
+    ScriptHost host(document, context, [](std::string_view) -> std::optional<std::string> { return std::nullopt; });
+    host.setDataLoader([](std::string_view path) -> std::optional<std::string> {
+        if (path == "main.v2.lua") return "loaded = true";
+        return std::nullopt;
+    });
+    REQUIRE(host.loadEntry().has_value());
+    CHECK(host.evaluate("return loaded").value() == "true");
+}
+
 TEST_CASE("memory hogs hit the memory limit") {
     Fixture f({}, st::ScriptLimits{2u << 20, 500'000'000});
     CHECK(f.errorOf("local t = {} for i = 1, 1e7 do t[i] = ('x'):rep(100) .. i end").find("memory") != std::string::npos);

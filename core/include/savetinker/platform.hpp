@@ -46,6 +46,9 @@ struct SaveInfo {
     std::uint64_t journalSize = 0;
     std::uint64_t saveDataId = 0;
     std::filesystem::path path;
+    // Switch: where the save lives (FsSaveDataSpaceId) and which cache storage it is.
+    std::uint8_t saveDataSpaceId = 0;
+    std::uint16_t saveDataIndex = 0;
 
     std::string slotName() const;
 };
@@ -84,8 +87,13 @@ public:
     void remove(const std::string& path) override;
     void commit() override;
 
+protected:
+    // Called before a file of `oldSize` bytes is rewritten with `newSize`; throws when it cannot fit.
+    virtual void makeRoom(std::uint64_t /*oldSize*/, std::uint64_t /*newSize*/) {}
+
 private:
     std::filesystem::path resolve(const std::string& path) const;
+    void writeAtomic(const std::filesystem::path& target, const std::string& path, ByteView data);
 
     std::filesystem::path root_;
     CommitHook commitHook_;

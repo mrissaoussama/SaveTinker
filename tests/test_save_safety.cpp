@@ -125,3 +125,57 @@ TEST_CASE("a backup whose record points outside the save is ignored") {
     test::writeFile(record->directory / "backup.json", meta.dump());
     CHECK(manager.list("0100ABCD00000000").empty());
 }
+
+TEST_CASE("a file that keeps its size is rewritten in place across journal commits") {
+    test::TempDir dir;
+    const auto root = dir.path() / "save";
+    std::filesystem::create_directories(root);
+    test::writeFile(root / "big.bin", std::string(250, 'a'));
+    std::vector<std::uint64_t> sizes;
+    st::DirectorySaveMount mount(root, [&] { sizes.push_back(sizeOr(root / "big.bin", 0)); }, 100);
+    mount.write("big.bin", st::Bytes(250, 'b'));
+    mount.commit();
+    CHECK(test::readFile(root / "big.bin") == std::string(250, 'b'));
+    REQUIRE(sizes.size() > 1);
+    for (const auto size : sizes) CHECK(size == 250);
+}
+
+namespace {
+
+struct FullSave : st::DirectorySaveMount {
+    using DirectorySaveMount::DirectorySaveMount;
+    void makeRoom(std::uint64_t oldSize, std::uint64_t newSize) override {
+        if (newSize > oldSize) throw std::runtime_error("not enough room in the save");
+    }
+};
+
+}
+
+TEST_CASE("a write that does not fit is refused before the file is touched") {
+    test::TempDir dir;
+    test::writeFile(dir.path() / "save.dat", "hello");
+    FullSave mount(dir.path());
+    CHECK_THROWS(mount.write("save.dat", test::viewOf("hello world")));
+    CHECK(test::readFile(dir.path() / "save.dat") == "hello");
+    mount.write("save.dat", test::viewOf("HELLO"));
+    CHECK(test::readFile(dir.path() / "save.dat") == "HELLO");
+}
+
+TEST_CASE("leftover temporary files are hidden, and removed only beside their original") {
+    test::TempDir dir;
+    test::writeFile(dir.path() / "a.bin", "a");
+    test::writeFile(dir.path() / "a.bin.savetinker-tmp", "partial");
+    test::writeFile(dir.path() / "b.bin.savetinker-tmp", "only copy");
+    st::DirectorySaveMount mount(dir.path());
+    const auto files = mount.listFiles();
+    REQUIRE(files.size() == 1);
+    CHECK(files[0].path == "a.bin");
+    CHECK_FALSE(std::filesystem::exists(dir.path() / "a.bin.savetinker-tmp"));
+    CHECK(std::filesystem::exists(dir.path() / "b.bin.savetinker-tmp"));
+}
+
+TEST_CASE("save paths with names Windows refuses are unsafe") {
+    for (const char* path : {"CON", "nul.txt", "dir/com1.bin", "lpt9", "a.", "a ", "a<b", "a|b", "a?b", "a*b", "a\"b", "a\x01b"})
+        CHECK_FALSE(st::isSafeSavePath(path));
+    for (const char* path : {"console.bin", "com10", "dir/save.dat", "nullable"}) CHECK(st::isSafeSavePath(path));
+}

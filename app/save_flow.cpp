@@ -1,5 +1,6 @@
 #include "save_flow.hpp"
 
+#include <algorithm>
 #include <format>
 #include <map>
 
@@ -14,49 +15,69 @@ std::expected<st::Document, std::string> loadSave(App& app, const st::SaveInfo& 
     try {
         return st::loadDocument(**mount, [&platform = app.platform(), save] { return platform.mount(save); });
     } catch (const std::exception& error) {
-        return std::unexpected(trf("cannot read the save: {}", error.what()));
+        return std::unexpected(trf("Cannot read the save: {}", error.what()));
     }
 }
 
-std::expected<void, std::string> writeSave(App& app, SaveTarget& target, const st::Document& document, const std::string& reason) {
+std::expected<bool, std::string> writeSave(App& app, const SaveTarget& target, const st::Document& document, const std::string& reason,
+                                           bool backup, std::size_t keep) {
     auto mount = app.platform().mount(target.save);
     if (!mount) return std::unexpected(mount.error());
-    // The backup copies the whole save; writing needs room for the edited files on top of that.
-    std::uintmax_t needed = document.touchedSize();
-    if (app.settings().autoBackup && !target.backedUp)
+    if (backup) {
+        // The backup goes to the SD card / data folder; the save itself may live elsewhere.
+        std::uintmax_t needed = 0;
         for (const auto& name : document.fileNames()) needed += document.fileSize(name);
-    std::error_code spaceError;
-    const auto space = std::filesystem::space(app.platform().dataRoot(), spaceError);
-    if (!spaceError && space.available < needed + (1u << 20))
-        return std::unexpected(trf("Not enough space: {} needed, {} free.",
-                                   ui::formatSize(needed), ui::formatSize(space.available)));
-    if (app.settings().autoBackup && !target.backedUp) {
+        std::error_code spaceError;
+        const auto space = std::filesystem::space(app.platform().dataRoot(), spaceError);
+        if (!spaceError && space.available < needed + (1u << 20))
+            return std::unexpected(trf("Not enough space: {} needed, {} free.", ui::formatSize(needed), ui::formatSize(space.available)));
         auto record = app.backups().create(**mount, target.save, target.titleName, reason);
-        if (!record) return std::unexpected(trf("backup failed, nothing was written: {}", record.error()));
-        target.backedUp = true;
-        app.backups().prune(target.save.titleId, target.save.slotName(), static_cast<std::size_t>(app.settings().backupsToKeep));
+        if (!record) return std::unexpected(trf("Backup failed, nothing written: {}", record.error()));
+        app.backups().prune(target.save.titleId, target.save.slotName(), keep, record->directory);
     }
     try {
         st::storeDocument(document, **mount);
     } catch (const std::exception& error) {
-        return std::unexpected(trf("write failed: {}", error.what()));
+        return std::unexpected(trf("Write failed: {}", error.what()));
     }
-    return {};
+    return backup;
 }
 
 void writeSaveAsync(App& app, SaveTarget& target, const st::Document& document, std::string reason, std::function<void(App&)> onDone) {
-    app.runTask(tr("Writing save"), [&app, &target, &document, reason = std::move(reason),
-                                     onDone = std::move(onDone)](Progress&) -> std::function<void(App&)> {
-        auto written = writeSave(app, target, document, reason);
+    const bool backup = app.settings().autoBackup && !target.backedUp;
+    const auto keep = static_cast<std::size_t>(std::max(1, app.settings().backupsToKeep));
+    app.runTask(tr("Writing save"), [&app, target, &document, reason = std::move(reason), backup, keep,
+                                     onDone = std::move(onDone), &targetRef = target](Progress&) -> std::function<void(App&)> {
+        auto written = writeSave(app, target, document, reason, backup, keep);
         if (!written) {
             return [error = written.error()](App& app) { app.showMessage(tr("Save not written"), error); };
         }
-        return [onDone](App& app) {
+        return [onDone, backedUp = *written, &targetRef](App& app) {
+            if (backedUp) targetRef.backedUp = true;
             app.reloadTitles();
             app.toast(tr("Save written"));
             if (onDone) onDone(app);
         };
     });
+}
+
+std::string backupReasonLabel(const st::BackupRecord& record) {
+    const auto& reason = record.reason;
+    if (reason.empty()) {
+        switch (record.kind) {
+        case st::BackupKind::Manual: return tr("Manual");
+        case st::BackupKind::Restore: return tr("Before restore");
+        case st::BackupKind::Import: return tr("Before import");
+        case st::BackupKind::Auto: return {};
+        }
+    }
+    if (reason == "manual") return tr("Manual");
+    if (reason == "before restore") return tr("Before restore");
+    if (reason == "before import") return tr("Before import");
+    if (reason == "before hex edit") return tr("Before hex edit");
+    for (const std::string_view prefix : {"before edit: ", "before edit with "})
+        if (reason.starts_with(prefix)) return trf("Before edit: {}", reason.substr(prefix.size()));
+    return reason;  // older records stored translated text
 }
 
 bool drawReviewChanges(App& app, const st::Document& document, const std::function<void()>& onConfirm,
@@ -75,7 +96,7 @@ bool drawReviewChanges(App& app, const st::Document& document, const std::functi
             perFile[range.file].second += range.length;
         }
         ImGui::BeginChild("##changes", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.4f));
-        if (closing) ui::wrappedText(tr("Your edits have not been written to the save."), ui::color::Warning);
+        if (closing) ui::wrappedText(tr("Edits not written yet."), ui::color::Warning);
         if (ranges.empty()) {
             ui::dimText(tr("No changes."));
         }
@@ -87,19 +108,24 @@ bool drawReviewChanges(App& app, const st::Document& document, const std::functi
                 ui::row("##field", label, field.before + "  " + ui::glyph("\xE2\x86\x92", "->") + "  " + field.after, ui::color::Modified);
                 ImGui::PopID();
             }
-            ui::sectionTitle(tr("Files"));
+            if (!perFile.empty()) ui::sectionTitle(tr("Files"));
         }
         for (const auto& [file, totals] : perFile) {
             ImGui::TextUnformatted(file.c_str());
             ImGui::SameLine();
-            ui::dimText(trf("{} bytes in {} places", totals.second, totals.first));
+            const std::string bytes = totals.second == 1 ? tr("1 byte") : trf("{} bytes", totals.second);
+            const std::string places = totals.first == 1 ? tr("1 place") : trf("{} places", totals.first);
+            ui::dimText(trf("{} in {}", bytes, places));
         }
         const auto labels = document.appliedLabels();
         if (!labels.empty()) {
             ui::sectionTitle(tr("Edits"));
             for (const auto& label : labels) ImGui::BulletText("%s", label.c_str());
         }
-        if (!app.settings().autoBackup) ui::wrappedText(tr("\nAutomatic backups are off."), ui::color::Warning);
+        if (!app.settings().autoBackup) {
+            ImGui::Spacing();
+            ui::wrappedText(tr("Automatic backups are off."), ui::color::Warning);
+        }
         ImGui::EndChild();
 
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();

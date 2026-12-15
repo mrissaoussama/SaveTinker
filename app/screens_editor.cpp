@@ -19,26 +19,99 @@ using st::UiNode;
 using st::UiValue;
 using st::WidgetKind;
 
+constexpr double kInt64Limit = 9223372036854775807.0;
+
+constexpr double kUint64Limit = 18446744073709551615.0;
+
+// Values above INT64_MAX (u64 fields) travel as their two's complement bits.
+bool allowsUnsigned64(const UiNode& node) {
+    return !node.max || *node.max > kInt64Limit;
+}
+
+bool isUnsigned64(const UiNode& node) {
+    return node.min && *node.min >= 0 && allowsUnsigned64(node);
+}
+
+std::string formatInteger(const UiNode& node, std::int64_t value) {
+    if (node.hex) return std::format("0x{:X}", static_cast<std::uint64_t>(value));
+    if (value < 0 && isUnsigned64(node)) return std::to_string(static_cast<std::uint64_t>(value));
+    return std::to_string(value);
+}
+
 std::string formatNumber(const UiNode& node) {
-    if (auto integer = std::get_if<std::int64_t>(&node.value))
-        return node.hex ? std::format("0x{:X}", *integer) : std::to_string(*integer);
+    if (auto integer = std::get_if<std::int64_t>(&node.value)) return formatInteger(node, *integer);
     if (auto number = std::get_if<double>(&node.value)) return std::format("{:.6g}", *number);
     return st::uiValueToString(node.value);
+}
+
+std::string formatBound(const UiNode& node, double bound) {
+    if (node.kind != WidgetKind::Integer) return std::format("{:.6g}", bound);
+    if (bound >= kInt64Limit) {
+        const auto value = bound >= kUint64Limit ? UINT64_MAX : static_cast<std::uint64_t>(bound);
+        return node.hex ? std::format("0x{:X}", value) : std::to_string(value);
+    }
+    const auto value = bound <= -kInt64Limit ? INT64_MIN : static_cast<std::int64_t>(bound);
+    return node.hex ? (value < 0 ? std::format("-0x{:X}", -static_cast<std::uint64_t>(value)) : std::format("0x{:X}", value))
+                    : std::to_string(value);
 }
 
 std::optional<UiValue> parseNumber(const UiNode& node, const std::string& text) {
     if (text.empty()) return std::nullopt;
     try {
-        if (node.kind == WidgetKind::Float) return std::stod(text);
         std::size_t used = 0;
-        const bool hex = text.starts_with("0x") || text.starts_with("0X");
-        const auto value = std::stoll(hex ? text.substr(2) : text, &used, hex ? 16 : 10);
-        if (used != (hex ? text.size() - 2 : text.size())) return std::nullopt;
-        return static_cast<std::int64_t>(value);
+        if (node.kind == WidgetKind::Float) {
+            const double value = std::stod(text, &used);
+            return used == text.size() ? std::optional<UiValue>(value) : std::nullopt;
+        }
+        const bool negative = text.starts_with('-');
+        const std::string body = negative ? text.substr(1) : text;
+        const bool hex = body.starts_with("0x") || body.starts_with("0X");
+        const std::string digits = hex ? body.substr(2) : body;
+        if (digits.empty() || digits.front() == '-' || digits.front() == '+') return std::nullopt;
+        const auto magnitude = std::stoull(digits, &used, hex ? 16 : 10);
+        if (used != digits.size()) return std::nullopt;
+        if (negative) {
+            if (magnitude > static_cast<std::uint64_t>(INT64_MAX) + 1) return std::nullopt;
+            return static_cast<std::int64_t>(0 - magnitude);
+        }
+        if (magnitude > static_cast<std::uint64_t>(INT64_MAX) && !allowsUnsigned64(node)) return std::nullopt;
+        return static_cast<std::int64_t>(magnitude);
     } catch (const std::exception&) {
         return std::nullopt;
     }
 }
+
+// One integer step, saturating at the node's bounds and at the 64-bit range.
+std::int64_t stepInteger(const UiNode& node, std::int64_t current, int direction) {
+    const auto step = static_cast<std::int64_t>(std::clamp(std::abs(node.step), 1.0, kInt64Limit));
+    if (isUnsigned64(node)) {
+        const auto value = static_cast<std::uint64_t>(current);
+        const auto amount = static_cast<std::uint64_t>(step);
+        std::uint64_t next = 0;
+        if (direction > 0) {
+            if (__builtin_add_overflow(value, amount, &next)) next = UINT64_MAX;
+        } else {
+            next = value < amount ? 0 : value - amount;
+        }
+        if (static_cast<double>(next) < *node.min) next = static_cast<std::uint64_t>(std::ceil(*node.min));
+        if (node.max && *node.max < kUint64Limit && static_cast<double>(next) > *node.max)
+            next = static_cast<std::uint64_t>(std::floor(*node.max));
+        return static_cast<std::int64_t>(next);
+    }
+    std::int64_t next = 0;
+    if (__builtin_add_overflow(current, direction > 0 ? step : -step, &next)) next = direction > 0 ? INT64_MAX : INT64_MIN;
+    if (node.min && static_cast<double>(next) < *node.min)
+        next = *node.min <= -kInt64Limit ? INT64_MIN : static_cast<std::int64_t>(std::ceil(*node.min));
+    if (node.max && static_cast<double>(next) > *node.max)
+        next = *node.max >= kInt64Limit ? INT64_MAX : static_cast<std::int64_t>(std::floor(*node.max));
+    return next;
+}
+
+// The save is read on a worker; the script then runs on the main thread.
+struct LoadedSave {
+    std::unique_ptr<st::Document> document;
+    std::string error;
+};
 
 class EditorScreen : public Screen {
 public:
@@ -46,7 +119,14 @@ public:
         : target_{std::move(save), {}}, editor_(std::move(editor)) {
         const auto* title = app.findTitle(target_.save.titleId);
         target_.titleName = title ? title->info.name : target_.save.titleId;
-        load(app, title);
+        context_.platform = title ? title->info.platform : app.platform().gamePlatform();
+        context_.titleId = target_.save.titleId;
+        context_.gameName = target_.titleName;
+        context_.gameVersion = title ? title->info.displayVersion : "";
+        if (title) context_.addOns = title->info.addOns;
+        context_.saveKind = std::string(st::saveKindName(target_.save.kind));
+        context_.editor = editor_.manifest;
+        context_.language = app.language();
     }
 
     std::string title() const override { return editor_.manifest.name; }
@@ -54,11 +134,12 @@ public:
     std::vector<Hint> hints(const App&) const override {
         if (!session_) return {{"B", tr("Back")}};
         std::vector<Hint> hints = {{"A", tr("Edit")}};
-        if (focusedHasActions_) hints.push_back({"Y", tr("Actions")});
+        hints.push_back({"Y", focusedHasActions_ ? tr("Actions") : tr("Menu")});
         if (!session_->topLevelLinks().empty()) hints.push_back({"L", tr("Page")}), hints.push_back({"R", tr("Page")});
         hints.push_back({"X", tr("Search")});
         hints.push_back({"ZL", tr("Undo")});
         hints.push_back({"ZR", tr("Redo")});
+        hints.push_back({"-", tr("Log")});
         hints.push_back({"+", tr("Write")});
         hints.push_back({"B", tr("Back")});
         return hints;
@@ -83,13 +164,20 @@ public:
     }
 
     void draw(App& app) override {
+        if (stage_ != Stage::Ready && error_.empty()) {
+            ui::emptyState(tr("Loading..."));
+            if (stage_ == Stage::Start && !app.busy()) startLoad(app);
+            // The script runs on the main thread; draw one "Loading..." frame first.
+            else if (stage_ == Stage::Script && ++scriptFrames_ > 1) runScript(app);
+            return;
+        }
         if (!error_.empty() && !errorLogged_) {
             app.log(editor_.manifest.id, "could not open " + target_.save.titleId + ": " + error_);
             flushLog(app);
             errorLogged_ = true;
         }
         if (!error_.empty()) {
-            ui::emptyState(tr("This editor could not open the save"), error_);
+            ui::emptyState(tr("Editor could not open the save"), error_);
             return;
         }
         if (!session_) return;
@@ -192,6 +280,8 @@ public:
         ui::wrapNavigation();
         ImGui::EndChild();
 
+        if (!focusedHasActions_ && !app.modalOpen() && ui::pressed(ui::Button::Y)) ImGui::OpenPopup("##editmenu");
+        drawEditMenu(app);
         drawStatusLine(app);
         if (reviewing_) {
             const bool closing = closing_;
@@ -210,30 +300,33 @@ public:
     }
 
 private:
-    void load(App& app, const TitleEntry* title) {
-        auto document = loadSave(app, target_.save);
-        if (!document) {
-            error_ = document.error();
-            return;
-        }
-        document_ = std::make_unique<st::Document>(std::move(*document));
-        st::ScriptContext context;
-        context.platform = title ? title->info.platform : app.platform().gamePlatform();
-        context.titleId = target_.save.titleId;
-        context.gameName = target_.titleName;
-        context.gameVersion = title ? title->info.displayVersion : "";
-        if (title) context.addOns = title->info.addOns;
-        context.saveKind = std::string(st::saveKindName(target_.save.kind));
-        context.editor = editor_.manifest;
-        context.language = app.language();
+    void startLoad(App& app) {
+        stage_ = Stage::Reading;
         if (const auto missing = app.editors().missingDependencies(editor_.manifest); !missing.empty()) {
             error_ = tr("Missing libraries:");
             for (const auto& dependency : missing) error_ += "\n  " + dependency.id + (dependency.version == "*" ? "" : "  " + dependency.version);
             return;
         }
+        app.runTask(tr("Opening save"), [&app, save = target_.save, self = this, alive = std::weak_ptr<bool>(alive_)](Progress&)
+                                            -> std::function<void(App&)> {
+            auto result = std::make_shared<LoadedSave>();
+            auto document = loadSave(app, save);
+            if (document) result->document = std::make_unique<st::Document>(std::move(*document));
+            else result->error = document.error();
+            return [self, alive, result](App&) {
+                if (alive.expired()) return;
+                self->error_ = result->error;
+                self->document_ = std::move(result->document);
+                self->stage_ = Stage::Script;
+            };
+        });
+    }
+
+    void runScript(App& app) {
+        stage_ = Stage::Ready;
         try {
             host_ = std::make_unique<st::ScriptHost>(
-                *document_, context,
+                *document_, context_,
                 st::packageModuleLoader(editor_.directory, app.editors().dependencyFolders(editor_.manifest), app.editors().libraryDir()));
         } catch (const std::exception& failure) {
             error_ = failure.what();
@@ -254,7 +347,7 @@ private:
         }
         detectWarning_ = !*detected;
         detectReason_ = host_->detectReason();
-        if (const auto* game = editor_.manifest.findGame(context.platform, context.titleId); game && !game->saveVersions.empty()) {
+        if (const auto* game = editor_.manifest.findGame(context_.platform, context_.titleId); game && !game->saveVersions.empty()) {
             auto version = host_->saveVersion();
             if (!version) {
                 error_ = version.error();
@@ -306,11 +399,7 @@ private:
             reviewFields_ = session_->fieldChanges();
         }
         if (ui::pressed(ui::Button::Minus)) showLog_ = true;
-        if (ui::pressed(ui::Button::X))
-            app.promptText({tr("Search this page"), search_, TextKind::Text, 64}, [this](App&, std::string text) {
-                search_ = lower(std::move(text));
-                pageChanged_ = true;
-            });
+        if (ui::pressed(ui::Button::X)) openSearch(app);
         const auto& links = session_->topLevelLinks();
         if (!links.empty() && (ui::pressed(ui::Button::L) || ui::pressed(ui::Button::R))) {
             std::vector<std::string> ids;
@@ -379,14 +468,6 @@ private:
         }
     }
 
-    static std::string formatBound(const UiNode& node, double bound) {
-        if (node.kind == WidgetKind::Integer) {
-            const auto integer = static_cast<std::int64_t>(bound);
-            return node.hex ? std::format("0x{:X}", integer) : std::to_string(integer);
-        }
-        return std::format("{:.6g}", bound);
-    }
-
     std::string actionChips(const UiNode& node) {
         std::string chips;
         for (const auto& action : node.actions) chips += "[" + action.label + "] ";
@@ -406,22 +487,24 @@ private:
             trackFocus(node, result);
             if (!editable) break;
             if (const int step = ui::horizontalInput(result.id, result.focused)) {
-                const double direction = step;
-                const double current = std::holds_alternative<std::int64_t>(node.value) ? static_cast<double>(std::get<std::int64_t>(node.value))
-                                       : std::holds_alternative<double>(node.value)   ? std::get<double>(node.value)
-                                                                                      : 0.0;
-                double next = current + direction * node.step;
-                if (node.min) next = std::max(next, *node.min);
-                if (node.max) next = std::min(next, *node.max);
-                if (next != current)
-                    edit(app, node, node.kind == WidgetKind::Integer ? UiValue(static_cast<std::int64_t>(std::llround(next))) : UiValue(next));
+                if (const auto* integer = std::get_if<std::int64_t>(&node.value)) {
+                    const auto next = stepInteger(node, *integer, step);
+                    if (next != *integer) edit(app, node, UiValue(next));
+                } else {
+                    const double current = std::holds_alternative<double>(node.value) ? std::get<double>(node.value) : 0.0;
+                    double next = current + step * node.step;
+                    if (node.min) next = std::max(next, *node.min);
+                    if (node.max) next = std::min(next, *node.max);
+                    if (next != current)
+                        edit(app, node, node.kind == WidgetKind::Integer ? UiValue(static_cast<std::int64_t>(std::llround(next))) : UiValue(next));
+                }
             }
             if (result.activated) {
                 std::string range;
-                if (node.min && node.max) range = trf(" ({} to {})", *node.min, *node.max);
+                if (node.min && node.max) range = trf(" ({} to {})", formatBound(node, *node.min), formatBound(node, *node.max));
                 app.promptText({node.label + range, formatNumber(node), node.hex ? TextKind::Hex : TextKind::Number, 32},
                                [this, node](App& app, std::string text) {
-                                   if (node.hex && !text.starts_with("0x")) text = "0x" + text;
+                                   if (node.hex && !text.starts_with("0x") && !text.starts_with("0X")) text = "0x" + text;
                                    auto value = parseNumber(node, text);
                                    if (!value) return app.toast(tr("Not a valid number"), true);
                                    edit(app, node, *value);
@@ -431,7 +514,7 @@ private:
         }
         case WidgetKind::Text: {
             const auto text = st::uiValueToString(node.value);
-            const auto result = ui::row("##t", label, text.empty() ? "(empty)" : text,
+            const auto result = ui::row("##t", label, text.empty() ? tr("(empty)") : text,
                                         session_->changed(node) ? ui::color::Modified : ui::color::TextDim);
             trackFocus(node, result);
             if (result.activated && !node.editable()) app.toast(tr("Read only"));
@@ -464,7 +547,7 @@ private:
         case WidgetKind::Flags: {
             std::size_t count = 0;
             for (std::size_t i = 0; i < node.options.size(); ++i) count += node.flagSet(i);
-            const auto result = ui::row("##f", label, std::format("{} of {}  {}", count, node.options.size(), ui::dropMark()),
+            const auto result = ui::row("##f", label, trf("{} of {}", count, node.options.size()) + "  " + ui::dropMark(),
                                         session_->changed(node) ? ui::color::Modified : ui::color::TextDim);
             trackFocus(node, result);
             if (result.activated && node.editable()) {
@@ -494,7 +577,7 @@ private:
             if (!node.label.empty()) ui::dimText(node.label);
             const auto texture = app.textures().get(std::format("img:{:08x}:{}", st::crc32(node.image), node.image.size()), node.image);
             if (!texture) {
-                ui::dimText(tr("This image could not be read."));
+                ui::dimText(tr("Cannot read this image."));
                 break;
             }
             const float maxHeight = ImGui::GetFontSize() * 12;
@@ -654,6 +737,7 @@ private:
         if (!ImGui::BeginPopup("##actions")) return;
         const auto node = *actionNode_;
         ui::sectionTitle(node.label);
+        drawUndoRows(app);
         for (std::size_t i = 0; i < node.actions.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
             if (ui::row("##action", node.actions[i].label).activated) {
@@ -663,12 +747,53 @@ private:
             ImGui::PopID();
         }
         if (node.editable()) {
-            if (ui::row("##reset", tr("Reset to the value at load"), session_->changed(node) ? tr("changed") : "", ui::color::Modified).activated) {
+            if (ui::row("##reset", tr("Reset to loaded value"), session_->changed(node) ? tr("changed") : "", ui::color::Modified).activated) {
                 pending_ = [this, &app, node] { report(app, session_->reset(node)); };
                 ImGui::CloseCurrentPopup();
             }
         }
         ImGui::EndPopup();
+    }
+
+    // Old 3DS/2DS have no ZL/ZR, so undo and redo are also menu rows.
+    void drawUndoRows(App& app) {
+        if (ui::row("##undo", tr("Undo")).activated) {
+            pending_ = [this, &app] { report(app, session_->undo(), true); };
+            ImGui::CloseCurrentPopup();
+        }
+        if (ui::row("##redo", tr("Redo")).activated) {
+            pending_ = [this, &app] { report(app, session_->redo(), true); };
+            ImGui::CloseCurrentPopup();
+        }
+    }
+
+    void drawEditMenu(App& app) {
+        ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 18, 0));
+        if (!ImGui::BeginPopup("##editmenu")) return;
+        drawUndoRows(app);
+        if (ui::row("##search", tr("Search")).activated) {
+            ImGui::CloseCurrentPopup();
+            openSearch(app);
+        }
+        if (ui::row("##log", tr("Log")).activated) {
+            ImGui::CloseCurrentPopup();
+            showLog_ = true;
+        }
+        if (ui::row("##write", tr("Write")).activated) {
+            ImGui::CloseCurrentPopup();
+            reviewing_ = true;
+            reviewFields_ = session_->fieldChanges();
+        }
+        if (ui::pressed(ui::Button::B)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    void openSearch(App& app) {
+        app.promptText({tr("Search this page"), search_, TextKind::Text, 64}, [this](App&, std::string text) {
+            search_ = lower(std::move(text));
+            pageChanged_ = true;
+        });
     }
 
     void refreshChoiceNode() {
@@ -738,10 +863,10 @@ private:
 
     void write(App& app, bool closeAfter) {
         if (auto prepared = host_->beforeSave(); !prepared) {
-            app.showMessage(tr("The editor could not prepare the save"), prepared.error());
+            app.showMessage(tr("Editor could not prepare the save"), prepared.error());
             return;
         }
-        writeSaveAsync(app, target_, *document_, trf("before edit with {}", editor_.manifest.name), [this, closeAfter](App& app) {
+        writeSaveAsync(app, target_, *document_, "before edit: " + editor_.manifest.name, [this, closeAfter](App& app) {
             document_->markSaved();
             if (closeAfter) {
                 app.pop();
@@ -751,8 +876,14 @@ private:
         });
     }
 
+    enum class Stage { Start, Reading, Script, Ready };
+
     SaveTarget target_;
     st::InstalledEditorInfo editor_;
+    st::ScriptContext context_;
+    Stage stage_ = Stage::Start;
+    int scriptFrames_ = 0;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  // finishers check it after the screen may be gone
     std::unique_ptr<st::Document> document_;
     std::unique_ptr<st::ScriptHost> host_;
     std::unique_ptr<st::EditorSession> session_;

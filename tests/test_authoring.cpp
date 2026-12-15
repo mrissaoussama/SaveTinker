@@ -64,6 +64,48 @@ TEST_CASE("validation reports syntax errors, bad JSON and missing entry") {
     CHECK(hasIssue(issues, "manifest.json", "source"));
 }
 
+namespace {
+
+st::ValidationIssue::Severity severityOf(const std::vector<st::ValidationIssue>& issues, std::string_view text) {
+    for (const auto& issue : issues)
+        if (issue.message.find(text) != std::string::npos) return issue.severity;
+    FAIL("no issue containing " << text);
+    return st::ValidationIssue::Severity::Warning;
+}
+
+st::EditorPackage packageWithIcon(std::string_view icon, std::size_t size) {
+    st::EditorPackage package;
+    package.manifest = *st::parseManifest(kManifest);
+    package.manifest.icon = std::string(icon);
+    package.files = {{"main.lua", test::bytesOf("function build(ui, save) end")},
+                     {std::string(icon), st::Bytes(size, 0)}};
+    return package;
+}
+
+}
+
+TEST_CASE("unknown platform ids are errors") {
+    st::EditorPackage package;
+    package.manifest = *st::parseManifest(R"({"id": "a", "name": "A", "version": "1.0.0",
+        "games": [{"platform": "Switch", "title_id": "0100000000001000"}]})");
+    package.files = {{"main.lua", test::bytesOf("")}};
+    CHECK(severityOf(st::validatePackage(package), "unknown platform") == st::ValidationIssue::Severity::Error);
+}
+
+TEST_CASE("icon extension is case-insensitive and accepts jpeg") {
+    for (const auto* name : {"icon.png", "ICON.PNG", "art/icon.Jpg", "icon.jpeg"})
+        CHECK_MESSAGE(st::validatePackage(packageWithIcon(name, 100)).empty(), name);
+    CHECK(severityOf(st::validatePackage(packageWithIcon("icon.gif", 100)), "icon must be") ==
+          st::ValidationIssue::Severity::Error);
+}
+
+TEST_CASE("oversized icons are errors and the extension is still checked") {
+    const auto issues = st::validatePackage(packageWithIcon("icon.bmp", (64u << 10) + 1));
+    CHECK(severityOf(issues, "64 KB") == st::ValidationIssue::Severity::Error);
+    CHECK(severityOf(issues, "icon must be") == st::ValidationIssue::Severity::Error);
+    CHECK(st::validatePackage(packageWithIcon("icon.png", 64u << 10)).empty());
+}
+
 TEST_CASE("the sample editor validates without errors") {
     auto package = st::readEditorDirectory(kExamples / "editors" / "sample-game");
     REQUIRE(package.has_value());

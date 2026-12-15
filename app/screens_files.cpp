@@ -102,7 +102,7 @@ private:
                 current_ = path.parent_path();
                 return open(current_);
             }
-            error_ = tr("This folder cannot be opened.");
+            error_ = tr("Cannot open this folder.");
             return;
         }
         for (fs::directory_iterator it(path, fs::directory_options::skip_permission_denied, error), end; !error && it != end;

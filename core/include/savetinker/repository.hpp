@@ -40,6 +40,8 @@ struct RepoIndex {
     int apiVersion = kApiVersion;
     std::vector<std::string> platforms;
     std::vector<RepoEditorEntry> editors;
+    // Entries that failed to parse and were left out.
+    std::vector<std::string> warnings;
 };
 
 std::expected<RepoIndex, std::string> parseRepoIndex(std::string_view json, std::string_view indexUrl = {});

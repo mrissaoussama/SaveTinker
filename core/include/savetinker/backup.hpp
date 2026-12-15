@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,11 @@ struct BackupFile {
     std::string sha256;
 };
 
+// Only Auto backups (taken before a write) are pruned.
+enum class BackupKind { Auto, Manual, Restore, Import };
+
+std::string_view backupKindName(BackupKind kind);
+
 struct BackupRecord {
     std::filesystem::path directory;
     std::string titleId;
@@ -25,7 +31,12 @@ struct BackupRecord {
     std::string slot;
     std::string createdAt;
     std::string reason;
+    BackupKind kind = BackupKind::Auto;
+    // Creation order within the slot; 0 for records written before it existed.
+    std::uint64_t sequence = 0;
     std::vector<BackupFile> files;
+    // Set when the save had no files, so an empty file list is not mistaken for a broken record.
+    bool emptySave = false;
 
     std::uint64_t totalSize() const;
 };
@@ -37,8 +48,11 @@ public:
 
     explicit BackupManager(std::filesystem::path root, Clock clock = std::chrono::system_clock::now);
 
-    std::expected<BackupRecord, std::string> create(SaveMount& mount, const SaveInfo& save,
-                                                    const std::string& titleName, const std::string& reason);
+    // The backup is read back and checked before this returns. A reason of "manual" with the default kind
+    // is stored as Manual.
+    std::expected<BackupRecord, std::string> create(SaveMount& mount, const SaveInfo& save, const std::string& titleName,
+                                                    const std::string& reason, BackupKind kind = BackupKind::Auto);
+    // Newest first. Records of one slot are ordered by creation, not by the clock.
     std::vector<BackupRecord> list(const std::string& titleId, const std::string& slot = {}) const;
     std::expected<void, std::string> verify(const BackupRecord& record) const;
     std::expected<void, std::string> restore(const BackupRecord& record, SaveMount& mount) const;
@@ -47,7 +61,9 @@ public:
     // Copies the backed up files, without SaveTinker's record, to `folder`.
     std::expected<BackupRecord, std::string> exportTo(const BackupRecord& record, const std::filesystem::path& folder) const;
     bool remove(const BackupRecord& record) const;
-    std::size_t prune(const std::string& titleId, const std::string& slot, std::size_t keep) const;
+    // Keeps the newest `keep` Auto backups, every other kind, the slot's oldest backup and `exclude`.
+    std::size_t prune(const std::string& titleId, const std::string& slot, std::size_t keep,
+                      const std::filesystem::path& exclude = {}) const;
 
 private:
     std::optional<BackupRecord> readRecord(const std::filesystem::path& directory) const;

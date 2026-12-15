@@ -77,17 +77,27 @@ std::expected<RepoIndex, std::string> parseRepoIndex(std::string_view json, std:
         index.apiVersion = optionalInt(root, "api_version", kApiVersion);
         index.platforms = stringList(root, "platforms");
 
+        // One broken entry should not hide the rest of the repository, so it is skipped with a warning.
+        const auto addEntry = [&](const nlohmann::json& item, bool library) {
+            try {
+                auto entry = parseEditorEntry(item, indexUrl);
+                if (library && entry.kind != kKindLibrary)
+                    throw FieldError("\"" + entry.id + "\" is listed under libraries but is not one");
+                index.editors.push_back(std::move(entry));
+            } catch (const FieldError& error) {
+                const auto id = item.is_object() ? item.value("id", std::string{}) : std::string{};
+                index.warnings.push_back((id.empty() ? std::string("skipped an entry: ") : "skipped " + id + ": ") + error.what());
+            } catch (const nlohmann::json::exception& error) {
+                index.warnings.push_back(std::string("skipped an entry: ") + error.what());
+            }
+        };
         if (auto editors = root.find("editors"); editors != root.end()) {
             if (!editors->is_array()) return std::unexpected("\"editors\" must be a list");
-            for (const auto& item : *editors) index.editors.push_back(parseEditorEntry(item, indexUrl));
+            for (const auto& item : *editors) addEntry(item, false);
         }
         if (auto libraries = root.find("libraries"); libraries != root.end()) {
             if (!libraries->is_array()) return std::unexpected("\"libraries\" must be a list");
-            for (const auto& item : *libraries) {
-                auto entry = parseEditorEntry(item, indexUrl);
-                if (entry.kind != kKindLibrary) throw FieldError("\"" + entry.id + "\" is listed under libraries but is not one");
-                index.editors.push_back(std::move(entry));
-            }
+            for (const auto& item : *libraries) addEntry(item, true);
         }
         for (const auto& editor : index.editors)
             for (const auto& game : editor.games)

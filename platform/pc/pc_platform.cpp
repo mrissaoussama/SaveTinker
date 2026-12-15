@@ -3,6 +3,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
+#include "savetinker/file_saves.hpp"
 #include "savetinker/manifest.hpp"
 
 namespace st {
@@ -20,8 +21,14 @@ nlohmann::json readJsonFile(const fs::path& path) {
 
 std::uint64_t directorySize(const fs::path& path) {
     std::uint64_t total = 0;
-    for (const auto& entry : fs::recursive_directory_iterator(path))
-        if (entry.is_regular_file()) total += entry.file_size();
+    std::error_code error;
+    fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied, error);
+    for (const fs::recursive_directory_iterator end; !error && it != end; it.increment(error)) {
+        std::error_code ignored;
+        if (!it->is_regular_file(ignored)) continue;
+        const auto size = it->file_size(ignored);
+        if (!ignored) total += size;
+    }
     return total;
 }
 
@@ -60,24 +67,32 @@ std::vector<SaveInfo> PcPlatform::saves() {
     const fs::path savesRoot = root_ / "saves";
     std::error_code error;
     if (!fs::is_directory(savesRoot, error)) return result;
-    for (const auto& titleEntry : fs::directory_iterator(savesRoot)) {
-        if (!titleEntry.is_directory()) continue;
-        const auto titleId = normalizeTitleId(titleEntry.path().filename().string());
+    for (fs::directory_iterator titles(savesRoot, fs::directory_options::skip_permission_denied, error), end;
+         !error && titles != end; titles.increment(error)) {
+        std::error_code ignored;
+        if (!titles->is_directory(ignored)) continue;
+        const auto titleId = normalizeTitleId(pathToUtf8(titles->path().filename()));
         if (!isValidTitleId(titleId)) continue;
-        for (const auto& slotEntry : fs::directory_iterator(titleEntry.path())) {
-            if (!slotEntry.is_directory()) continue;
-            const auto slot = slotEntry.path().filename().string();
+        std::error_code slotError;
+        for (fs::directory_iterator slots(titles->path(), fs::directory_options::skip_permission_denied, slotError);
+             !slotError && slots != end; slots.increment(slotError)) {
+            if (!slots->is_directory(ignored)) continue;
+            const auto slot = pathToUtf8(slots->path().filename());
             SaveInfo save;
             save.titleId = titleId;
             if (slot.starts_with("account-")) {
                 save.kind = SaveKind::Account;
                 save.userId = slot.substr(8);
+            } else if (slot.starts_with("cache-") && slot.size() > 6 &&
+                       slot.find_first_not_of("0123456789", 6) == std::string::npos && slot.size() <= 11) {
+                save.kind = SaveKind::Cache;
+                save.saveDataIndex = static_cast<std::uint16_t>(std::stoul(slot.substr(6)));
             } else if (auto kind = parseSaveKind(slot)) {
                 save.kind = *kind;
             } else {
                 continue;
             }
-            save.size = directorySize(slotEntry.path());
+            save.size = directorySize(slots->path());
             result.push_back(std::move(save));
         }
     }
@@ -100,14 +115,14 @@ std::expected<std::unique_ptr<SaveMount>, std::string> PcPlatform::mount(const S
         return std::unexpected("the game is running; close it first");
     const auto path = slotPath(save);
     std::error_code error;
-    if (!fs::is_directory(path, error)) return std::unexpected("save not found: " + path.string());
+    if (!fs::is_directory(path, error)) return std::unexpected("save not found: " + pathToUtf8(path));
     return std::make_unique<DirectorySaveMount>(path, DirectorySaveMount::CommitHook{}, 0, true);
 }
 
 std::expected<std::shared_ptr<GameData>, std::string> PcPlatform::openGameData(const std::string& titleId) {
     const auto path = root_ / "romfs" / titleId;
     std::error_code error;
-    if (!fs::is_directory(path, error)) return std::unexpected("no extracted game files in " + path.generic_string());
+    if (!fs::is_directory(path, error)) return std::unexpected("no extracted game files in " + pathToUtf8(path));
     return std::make_shared<DirectoryGameData>(path);
 }
 

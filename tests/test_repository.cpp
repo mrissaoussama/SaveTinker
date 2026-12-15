@@ -57,12 +57,32 @@ TEST_CASE("resolves relative urls") {
     CHECK(st::resolveUrl("", "b.zip") == "b.zip");
 }
 
-TEST_CASE("rejects bad editor entries") {
+TEST_CASE("bad editor entries are skipped with a warning") {
     CHECK_FALSE(st::parseRepoIndex(R"({"editors":[]})").has_value());
-    const auto badHash = st::parseRepoIndex(R"({"name":"r","editors":[{"id":"a","name":"A","version":"1","download":"a.zip","sha256":"xyz",
-        "games":[{"platform":"switch","title_id":"0100ABCD00000000"}]}]})");
-    REQUIRE_FALSE(badHash.has_value());
-    CHECK(badHash.error().find("sha256") != std::string::npos);
+    const auto index = st::parseRepoIndex(R"({"name":"r","editors":[
+        {"id":"a","name":"A","version":"1","download":"a.zip","sha256":"xyz","games":[{"platform":"switch","title_id":"0100ABCD00000000"}]},
+        {"name":"no id"},
+        42,
+        {"id":"b","name":"B","version":"1.0.0","download":"b.zip","games":[{"platform":"switch","title_id":"0100ABCD00000000"}]}],
+        "libraries":[{"id":"c","name":"C","version":"1.0.0","download":"c.zip","games":[{"platform":"switch","title_id":"0100ABCD00000000"}]}]})");
+    REQUIRE(index.has_value());
+    REQUIRE(index->editors.size() == 1);
+    CHECK(index->editors[0].id == "b");
+    REQUIRE(index->warnings.size() == 4);
+    CHECK(index->warnings[0].find("sha256") != std::string::npos);
+    CHECK(index->warnings[0].starts_with("skipped a:"));
+    CHECK(index->warnings[3].find("not one") != std::string::npos);
+}
+
+TEST_CASE("editors needing a newer app are listed and flagged") {
+    const auto index = st::parseRepoIndex(R"({"name":"r","editors":[{"id":"a","name":"A","version":"1.0.0","api_version":99,
+        "download":"a.zip","games":[{"platform":"switch","title_id":"0100ABCD00000000"}]}]})");
+    REQUIRE(index.has_value());
+    st::RepoCatalog catalog;
+    catalog.setRepo({"https://x/repo.json", true, *index});
+    const auto matches = catalog.findEditors("switch", "0100ABCD00000000");
+    REQUIRE(matches.size() == 1);
+    CHECK(matches[0].editor->needsNewerApp());
 }
 
 TEST_CASE("finds editors across several repos") {

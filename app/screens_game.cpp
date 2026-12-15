@@ -25,11 +25,11 @@ public:
     void draw(App& app) override {
         const auto* entry = app.findTitle(titleId_);
         if (!entry) {
-            ui::emptyState(tr("This game has no saves anymore"));
+            ui::emptyState(tr("No saves left"));
             return;
         }
         name_ = entry->info.name;
-        if (!app.modalOpen() && ui::pressed(ui::Button::Y)) backUpAll(app, *entry);
+        if (!app.modalOpen() && ui::pressed(ui::Button::Y)) confirmBackUpAll(app, *entry);
 
         drawInfo(app, *entry);
         const auto running = app.platform().runningTitleId();
@@ -73,7 +73,7 @@ public:
 
         const auto matches = app.catalog().findEditors(entry->info.platform, titleId_, entry->info.displayVersion);
         if (!matches.empty()) {
-            ui::sectionTitle(tr("Available in your repositories"));
+            ui::sectionTitle(tr("In your repositories"));
             for (const auto& match : matches) {
                 const std::string id = match.repo->url + "/" + match.editor->id;
                 std::string value = match.versionSupported ? match.repo->index.name : trf("other version  \xC2\xB7  {}", match.repo->index.name);
@@ -147,18 +147,43 @@ private:
     }
 
     static void backUp(App& app, const st::SaveInfo& save, const std::string& name) {
-        auto mount = app.platform().mount(save);
-        if (!mount) {
-            app.showMessage(tr("Cannot open the save"), mount.error());
-            return;
-        }
-        auto record = app.backups().create(**mount, save, name, "manual");
-        if (record) app.toast(trf("Backed up {}", ui::formatSize(record->totalSize())));
-        else app.showMessage(tr("Backup failed"), record.error());
+        app.runTask(tr("Backing up"), [&app, save, name](Progress&) -> std::function<void(App&)> {
+            auto mount = app.platform().mount(save);
+            if (!mount) return [error = mount.error()](App& app) { app.showMessage(tr("Cannot open the save"), error); };
+            auto record = app.backups().create(**mount, save, name, "manual", st::BackupKind::Manual);
+            if (!record) return [error = record.error()](App& app) { app.showMessage(tr("Backup failed"), error); };
+            return [size = record->totalSize()](App& app) { app.toast(trf("Backed up {}", ui::formatSize(size))); };
+        });
     }
 
-    void backUpAll(App& app, const TitleEntry& entry) {
-        for (const auto& save : entry.saves) backUp(app, save, entry.info.name);
+    static void confirmBackUpAll(App& app, const TitleEntry& entry) {
+        std::vector<std::pair<st::SaveInfo, std::string>> saves;
+        for (const auto& save : entry.saves) saves.emplace_back(save, app.saveLabel(save));
+        const auto name = entry.info.name;
+        app.confirm(tr("Back up all saves?"), saves.size() == 1 ? tr("1 save") : trf("{} saves", saves.size()), tr("Back up"),
+                    [saves, name](App& app) { backUpAll(app, saves, name); });
+    }
+
+    static void backUpAll(App& app, std::vector<std::pair<st::SaveInfo, std::string>> saves, std::string name) {
+        app.runTask(tr("Backing up"), [&app, saves = std::move(saves), name = std::move(name)](Progress& progress) -> std::function<void(App&)> {
+            progress.items = true;
+            progress.total = saves.size();
+            std::string failures;
+            std::size_t done = 0;
+            for (const auto& [save, label] : saves) {
+                auto mount = app.platform().mount(save);
+                std::string error;
+                if (!mount) error = mount.error();
+                else if (auto record = app.backups().create(**mount, save, name, "manual", st::BackupKind::Manual); !record) error = record.error();
+                if (error.empty()) ++done;
+                else failures += (failures.empty() ? "" : "\n") + label + ": " + error;
+                ++progress.done;
+            }
+            return [failures, done](App& app) {
+                if (failures.empty()) app.toast(done == 1 ? tr("Backed up 1 save") : trf("Backed up {} saves", done));
+                else app.showMessage(trf("{} backed up, some failed", done), failures);
+            };
+        });
     }
 
     std::string titleId_;
@@ -176,14 +201,14 @@ public:
     void draw(App& app) override {
         const auto records = app.backups().list(save_.titleId, save_.slotName());
         ui::dimText(app.saveLabel(save_) + "  \xC2\xB7  " + save_.titleId);
-        if (ui::row("##import", tr("Import a save from a folder..."), "", ui::color::Accent).activated) importSave(app);
+        if (ui::row("##import", tr("Import from a folder..."), "", ui::color::Accent).activated) importSave(app);
         if (records.empty()) {
             ui::emptyState(tr("No backups yet"));
             return;
         }
         for (const auto& record : records) {
-            const std::string label = record.createdAt + "   " + record.reason;
-            if (ui::row(record.directory.string().c_str(), label, ui::formatSize(record.totalSize())).activated) {
+            const std::string label = record.createdAt + "   " + backupReasonLabel(record);
+            if (ui::row(st::pathToUtf8(record.directory).c_str(), label, ui::formatSize(record.totalSize())).activated) {
                 selected_ = record;
                 ImGui::OpenPopup("##backupactions");
             }
@@ -197,26 +222,15 @@ public:
                 ImGui::CloseCurrentPopup();
                 auto record = selected_;
                 auto save = save_;
-                app.confirm(tr("Restore backup?"), trf("Replace the save with the backup from {}?",
-                                                       record.createdAt),
-                            tr("Restore"), [record, save](App& app) {
-                                auto mount = app.platform().mount(save);
-                                if (!mount) return app.showMessage(tr("Cannot open the save"), mount.error());
-                                if (auto safety = app.backups().create(**mount, save, record.titleName, tr("before restore")); !safety)
-                                    return app.showMessage(tr("Restore cancelled"), trf("Could not back up the current save: {}", safety.error()));
-                                auto restored = app.backups().restore(record, **mount);
-                                mount->reset();
-                                if (restored) app.platform().afterRestore(save);
-                                if (restored) app.toast(tr("Backup restored"));
-                                else app.showMessage(tr("Restore failed"), restored.error());
-                            });
+                app.confirm(tr("Restore backup?"), trf("Replace the save with the backup from {}?", record.createdAt),
+                            tr("Restore"), [record, save](App& app) { restore(app, record, save); }, true);
             }
             if (ui::row("##export", tr("Export to a folder...")).activated) {
                 ImGui::CloseCurrentPopup();
                 auto record = selected_;
                 pickPath(app, tr("Pick where to export"), FilePick::Folder, defaultBrowseFolder(),
                                          [record](App& app, const std::filesystem::path& folder) {
-                                             const auto target = folder / (record.titleId + "-" + record.directory.filename().string());
+                                             const auto target = folder / st::pathFromUtf8(record.titleId + "-" + st::pathToUtf8(record.directory.filename()));
                                              auto exported = app.backups().exportTo(record, target);
                                              if (exported) app.toast(trf("Exported to {}", st::pathToUtf8(target)));
                                              else app.showMessage(tr("Export failed"), exported.error());
@@ -224,16 +238,19 @@ public:
             }
             if (ui::row("##verify", tr("Check integrity")).activated) {
                 ImGui::CloseCurrentPopup();
-                auto verified = app.backups().verify(selected_);
-                if (verified) app.toast(tr("Backup is intact"));
-                else app.showMessage(tr("Backup is damaged"), verified.error());
+                app.runTask(tr("Checking backup"), [&app, record = selected_](Progress&) -> std::function<void(App&)> {
+                    auto verified = app.backups().verify(record);
+                    if (!verified) return [error = verified.error()](App& app) { app.showMessage(tr("Backup is damaged"), error); };
+                    return [](App& app) { app.toast(tr("Backup is intact")); };
+                });
             }
             if (ui::row("##delete", tr("Delete"), "", ui::color::Danger).activated) {
                 ImGui::CloseCurrentPopup();
                 auto record = selected_;
                 app.confirm(tr("Delete backup?"), tr("This cannot be undone."), tr("Delete"), [record](App& app) {
                     if (app.backups().remove(record)) app.toast(tr("Backup deleted"));
-                });
+                    else app.toast(tr("Could not delete the backup"), true);
+                }, true);
             }
             if (ui::pressed(ui::Button::B)) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
@@ -241,25 +258,50 @@ public:
     }
 
 private:
+    static void restore(App& app, const st::BackupRecord& record, const st::SaveInfo& save) {
+        app.runTask(tr("Restoring"), [&app, record, save](Progress&) -> std::function<void(App&)> {
+            auto mount = app.platform().mount(save);
+            if (!mount) return [error = mount.error()](App& app) { app.showMessage(tr("Cannot open the save"), error); };
+            if (auto safety = app.backups().create(**mount, save, record.titleName, "before restore", st::BackupKind::Restore); !safety)
+                return [error = safety.error()](App& app) {
+                    app.showMessage(tr("Restore cancelled"), trf("Could not back up the current save: {}", error));
+                };
+            auto restored = app.backups().restore(record, **mount);
+            mount->reset();
+            if (!restored) return [error = restored.error()](App& app) { app.showMessage(tr("Restore failed"), error); };
+            return [save](App& app) {
+                app.platform().afterRestore(save);
+                app.toast(tr("Backup restored"));
+            };
+        });
+    }
+
     void importSave(App& app) {
         auto save = save_;
-        pickPath(app, tr("Pick the folder that holds the save files"), FilePick::Folder, defaultBrowseFolder(),
-                                 [save](App& app, const std::filesystem::path& folder) {
-            app.confirm(tr("Import this save?"),
-                        trf("Replace the save with the files in {}?", st::pathToUtf8(folder)),
-                        tr("Import"), [save, folder](App& app) {
-                            auto mount = app.platform().mount(save);
-                            if (!mount) return app.showMessage(tr("Cannot open the save"), mount.error());
-                            const auto* title = app.findTitle(save.titleId);
-                            if (auto safety = app.backups().create(**mount, save, title ? title->info.name : save.titleId, tr("before import")); !safety)
-                                return app.showMessage(tr("Import cancelled"), trf("Could not back up the current save: {}", safety.error()));
-                            auto imported = app.backups().importFolder(folder, **mount);
-                            mount->reset();
-                            if (!imported) return app.showMessage(tr("Import failed"), imported.error());
-                            app.platform().afterRestore(save);
-                            app.reloadTitles();
-                            app.toast(tr("Save imported"));
-                        });
+        pickPath(app, tr("Pick the save folder"), FilePick::Folder, defaultBrowseFolder(), [save](App& app, const std::filesystem::path& folder) {
+            app.confirm(tr("Import this save?"), trf("Replace the save with the files in {}?", st::pathToUtf8(folder)), tr("Import"),
+                        [save, folder](App& app) { importFolder(app, save, folder); }, true);
+        });
+    }
+
+    static void importFolder(App& app, const st::SaveInfo& save, const std::filesystem::path& folder) {
+        const auto* title = app.findTitle(save.titleId);
+        const std::string name = title ? title->info.name : save.titleId;
+        app.runTask(tr("Importing"), [&app, save, folder, name](Progress&) -> std::function<void(App&)> {
+            auto mount = app.platform().mount(save);
+            if (!mount) return [error = mount.error()](App& app) { app.showMessage(tr("Cannot open the save"), error); };
+            if (auto safety = app.backups().create(**mount, save, name, "before import", st::BackupKind::Import); !safety)
+                return [error = safety.error()](App& app) {
+                    app.showMessage(tr("Import cancelled"), trf("Could not back up the current save: {}", error));
+                };
+            auto imported = app.backups().importFolder(folder, **mount);
+            mount->reset();
+            if (!imported) return [error = imported.error()](App& app) { app.showMessage(tr("Import failed"), error); };
+            return [save](App& app) {
+                app.platform().afterRestore(save);
+                app.reloadTitles();
+                app.toast(tr("Save imported"));
+            };
         });
     }
 

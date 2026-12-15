@@ -1,6 +1,7 @@
 #include "savetinker/authoring.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <fstream>
 #include <memory>
@@ -49,6 +50,18 @@ std::optional<std::string> luaSyntaxError(const PackageFile& file) {
     return std::string(lua_tostring(state.get(), -1));
 }
 
+bool hasImageExtension(std::string_view path) {
+    std::string lower(path);
+    std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg");
+}
+
+bool isKnownPlatform(std::string_view platform) {
+    constexpr std::string_view known[] = {kAnyTitle,       platforms::Switch, platforms::Switch2, platforms::N3ds,
+                                          platforms::Nds, platforms::Gba,    platforms::Pc};
+    return std::ranges::find(known, platform) != std::end(known);
+}
+
 }
 
 std::vector<ValidationIssue> validatePackage(const EditorPackage& package) {
@@ -61,18 +74,21 @@ std::vector<ValidationIssue> validatePackage(const EditorPackage& package) {
         issues.push_back({Severity::Error, manifest.entry, "entry script is missing"});
     if (!manifest.icon.empty()) {
         const auto* icon = package.find(manifest.icon);
-        if (!icon) issues.push_back({Severity::Error, manifest.icon, "icon file is missing"});
-        else if (icon->content.size() > limits.maxIconSize)
-            issues.push_back({Severity::Warning, manifest.icon, "icon is larger than 64 KB, keep it small (128x128 is enough)"});
-        else if (!manifest.icon.ends_with(".png") && !manifest.icon.ends_with(".jpg"))
-            issues.push_back({Severity::Error, manifest.icon, "icon must be a .png or .jpg"});
+        if (!icon) {
+            issues.push_back({Severity::Error, manifest.icon, "icon file is missing"});
+        } else {
+            if (icon->content.size() > limits.maxIconSize)
+                issues.push_back({Severity::Error, manifest.icon, "icon is larger than 64 KB (128x128 is enough)"});
+            if (!hasImageExtension(manifest.icon))
+                issues.push_back({Severity::Error, manifest.icon, "icon must be .png, .jpg or .jpeg"});
+        }
     }
     for (const auto& game : manifest.games)
-        if (game.platform != kAnyTitle && game.platform != platforms::Switch && game.platform != platforms::Switch2 && game.platform != platforms::N3ds && game.platform != platforms::Nds &&
-            game.platform != platforms::Gba && game.platform != platforms::Pc)
-            issues.push_back({Severity::Warning, "manifest.json", "unknown platform \"" + game.platform + "\""});
+        if (!isKnownPlatform(game.platform))
+            issues.push_back({Severity::Error, "manifest.json",
+                              "unknown platform \"" + game.platform + "\" (use switch, switch2, 3ds, nds, gba, pc or *)"});
     if (manifest.source.empty())
-        issues.push_back({Severity::Warning, "manifest.json", "no \"source\" link, users cannot find the original code"});
+        issues.push_back({Severity::Warning, "manifest.json", "no \"source\" link"});
     if (manifest.description.empty())
         issues.push_back({Severity::Warning, "manifest.json", "no \"description\""});
     if (package.files.size() > limits.maxFiles)
@@ -82,7 +98,7 @@ std::vector<ValidationIssue> validatePackage(const EditorPackage& package) {
     for (const auto& file : package.files) {
         total += file.content.size();
         if (file.content.size() > limits.maxFileSize)
-            issues.push_back({Severity::Error, file.path, "file is larger than the package limit"});
+            issues.push_back({Severity::Error, file.path, "file is larger than 16 MB"});
         if (file.path.ends_with(".lua")) {
             if (auto error = luaSyntaxError(file)) issues.push_back({Severity::Error, file.path, *error});
         } else if (file.path.ends_with(".json") && file.path != "manifest.json") {
@@ -90,7 +106,7 @@ std::vector<ValidationIssue> validatePackage(const EditorPackage& package) {
                 issues.push_back({Severity::Error, file.path, "invalid JSON"});
         }
     }
-    if (total > limits.maxTotalSize) issues.push_back({Severity::Error, "", "package is larger than the size limit"});
+    if (total > limits.maxTotalSize) issues.push_back({Severity::Error, "", "package is larger than 32 MB"});
     return issues;
 }
 

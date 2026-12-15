@@ -226,7 +226,7 @@ private:
             auto map = std::make_shared<BymlMap>();
             for (std::uint32_t i = 0; i < count; ++i) {
                 const std::size_t entry = offset + 4 + i * 8;
-                (*map)[lookup(keys_, reader_.u24(entry))] = value(reader_.u8(entry + 3), entry + 4, depth);
+                (*map)[charge(lookup(keys_, reader_.u24(entry)))] = value(reader_.u8(entry + 3), entry + 4, depth);
             }
             result.value = map;
             break;
@@ -259,9 +259,9 @@ private:
         case 0xC1:
         case 0x20:
         case 0x21: return node(type, raw, depth + 1);
-        case 0xA0: result.value = lookup(strings_, raw); break;
-        case 0xA1: result.value = reader_.bytes(raw + 4, reader_.u32(raw)); break;
-        case 0xA2: result.value = reader_.bytes(raw + 8, reader_.u32(raw)); break;
+        case 0xA0: result.value = charge(lookup(strings_, raw)); break;
+        case 0xA1: result.value = charge(reader_.bytes(raw + 4, reader_.u32(raw))); break;
+        case 0xA2: result.value = charge(reader_.bytes(raw + 8, reader_.u32(raw))); break;
         case 0xD0: result.value = raw != 0; break;
         case 0xD1: result.value = static_cast<std::int64_t>(static_cast<std::int32_t>(raw)); break;
         case 0xD2: result.value = static_cast<double>(std::bit_cast<float>(raw)); break;
@@ -275,11 +275,21 @@ private:
         return result;
     }
 
+    // Strings and binary blobs are copied per reference, so a shared one repeated could still blow up.
+    template <typename T>
+    const T& charge(const T& data) {
+        copied_ += data.size();
+        if (copied_ > byteBudget_) throw FormatError("BYML expands to more data than its size allows");
+        return data;
+    }
+
     Reader reader_;
     std::vector<std::string> keys_;
     std::vector<std::string> strings_;
     std::size_t values_ = 0;
     std::size_t budget_ = reader_.size() / 2 + 1024;
+    std::size_t copied_ = 0;
+    std::size_t byteBudget_ = reader_.size() * 4 + (1u << 20);
 };
 
 void appendUtf8(std::string& out, std::uint32_t codePoint) {

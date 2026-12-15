@@ -30,11 +30,11 @@ constexpr const char* kUsage = R"(savetinker-cli )" SAVETINKER_VERSION R"(
 Usage:
   savetinker-cli validate <editor folder>...
   savetinker-cli run <editor folder> <save file or folder> [options]
-      --title <id>          title id to run as (default: first game in the manifest)
-      --platform <id>       switch or 3ds
+      --title <id>          title id (default: first game in the manifest)
+      --platform <id>       switch, switch2, 3ds, nds, gba or pc
       --game-version <v>    game version passed to the editor
       --lang <code>         label language
-      --set <Page/Label=v>  change a field through the editor UI, repeatable (a button is pressed)
+      --set <Page/Label=v>  set a field or press a button, repeatable
       --lua <code>          run Lua against the save, repeatable
       --game-data <folder>  extracted game files for st.game_data
       --out <folder>        write the edited save files (runs before_save)
@@ -269,11 +269,16 @@ int run(const Arguments& args) {
     auto package = st::readEditorDirectory(editorDir);
     if (!package) throw std::runtime_error(package.error());
     const auto& manifest = package->manifest;
+    if (manifest.library()) throw std::runtime_error(manifest.id + " is a library, not an editor; run an editor that depends on it");
 
     st::ScriptContext context;
     context.editor = manifest;
-    context.platform = args.option("platform").value_or(manifest.games.front().platform);
-    context.titleId = st::normalizeTitleId(args.option("title").value_or(manifest.games.front().titleId));
+    const auto platform = args.option("platform");
+    const auto title = args.option("title");
+    if (manifest.games.empty() && (!platform || !title))
+        throw UsageError(manifest.id + " lists no games; pass --platform and --title");
+    context.platform = platform.value_or(manifest.games.empty() ? "" : manifest.games.front().platform);
+    context.titleId = st::normalizeTitleId(title.value_or(manifest.games.empty() ? "" : manifest.games.front().titleId));
     if (const auto* game = manifest.findGame(context.platform, context.titleId)) context.gameName = game->name;
     else std::println(stderr, "warning: editor does not list {} {}", context.platform, context.titleId);
     context.gameVersion = args.option("game-version").value_or("");
@@ -292,14 +297,14 @@ int run(const Arguments& args) {
 
     auto detected = host.detect();
     if (!detected) throw std::runtime_error("detect failed: " + detected.error());
-    if (!*detected) std::println(stderr, "warning: detect() does not recognize this save");
+    if (!*detected) std::println(stderr, "warning: detect() returned false");
     if (auto version = host.saveVersion(); !version) {
         throw std::runtime_error("save_version failed: " + version.error());
     } else if (*version) {
         const auto* game = manifest.findGame(context.platform, context.titleId);
         std::println(stderr, "save version {}", **version);
         if (game && !game->supportsSaveVersion(**version))
-            std::println(stderr, "warning: the editor lists save versions it supports and {} is not one of them", **version);
+            std::println(stderr, "warning: save version {} not in the manifest's save_versions", **version);
     }
 
     for (const auto& code : args.all("lua")) check(host.run(code, "--lua"));
@@ -326,6 +331,18 @@ int run(const Arguments& args) {
     return 0;
 }
 
+bool sameZipContent(const fs::path& zipPath, const std::vector<st::PackageFile>& files) {
+    std::error_code error;
+    if (!fs::is_regular_file(zipPath, error)) return false;
+    const auto zip = readText(zipPath);
+    auto existing = st::readZip(st::ByteView(reinterpret_cast<const std::uint8_t*>(zip.data()), zip.size()));
+    if (!existing || existing->size() != files.size()) return false;
+    std::ranges::sort(*existing, {}, &st::PackageFile::path);
+    for (std::size_t i = 0; i < files.size(); ++i)
+        if ((*existing)[i].path != files[i].path || (*existing)[i].content != files[i].content) return false;
+    return true;
+}
+
 int pack(const Arguments& args) {
     args.allowOnly({"name", "maintainer", "homepage", "description"});
     if (args.positional().size() != 2) throw UsageError("pack needs an editors folder and a repo folder");
@@ -337,10 +354,12 @@ int pack(const Arguments& args) {
     if (fs::exists(repoDir / "repo.json")) {
         auto existing = st::parseRepoIndex(readText(repoDir / "repo.json"));
         if (!existing) throw std::runtime_error("repo.json: " + existing.error());
+        for (const auto& warning : existing->warnings) std::println(stderr, "repo.json: warning: {}", warning);
         index = *existing;
         for (auto& editor : existing->editors) previous[editor.id] = editor;
         index.editors.clear();
         index.platforms.clear();
+        index.warnings.clear();
     }
     if (auto value = args.option("name")) index.name = *value;
     if (auto value = args.option("maintainer")) index.maintainer = *value;
@@ -372,14 +391,25 @@ int pack(const Arguments& args) {
             continue;
         }
         auto packed = st::packEditor(*package);
+        bool unchanged = false;
         if (auto old = previous.find(packed.entry.id); old != previous.end() && old->second.version == packed.entry.version) {
             packed.entry.changelog = old->second.changelog;
             packed.entry.updated = old->second.updated;
+            unchanged = sameZipContent(repoDir / packed.entry.downloadUrl, package->files);
         }
-        writeBytes(repoDir / packed.entry.downloadUrl, packed.zip);
+        // Zips carry timestamps; rewriting an unchanged editor would change its sha256 for nothing.
+        if (unchanged) {
+            const auto existing = readText(repoDir / packed.entry.downloadUrl);
+            packed.zip.assign(existing.begin(), existing.end());
+            packed.entry.sha256 = st::toHex(st::sha256(packed.zip));
+            packed.entry.size = packed.zip.size();
+        } else {
+            writeBytes(repoDir / packed.entry.downloadUrl, packed.zip);
+        }
         for (const auto& game : packed.entry.games)
             if (std::ranges::find(index.platforms, game.platform) == index.platforms.end()) index.platforms.push_back(game.platform);
-        std::println("{} {} -> {} ({} bytes)", packed.entry.id, packed.entry.version, packed.entry.downloadUrl, packed.zip.size());
+        std::println("{} {} -> {} ({} bytes{})", packed.entry.id, packed.entry.version, packed.entry.downloadUrl, packed.zip.size(),
+                     unchanged ? ", unchanged" : "");
         index.editors.push_back(std::move(packed.entry));
     }
     if (errors) {

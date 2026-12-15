@@ -1,42 +1,79 @@
 # SaveTinker
 
+Save editor for Switch, Switch 2, 3DS and PC. Each game is handled by a Lua editor, installed from a repository
+or by hand.
 
-Save editor for Switch, Switch 2, 3DS and PC. Each game is handled by a Lua editor installed from a repository or manually.
+## Features
 
-- Backs up a save before the first write. Backups can be restored or exported, and saves imported from a folder.
-- Switch and Switch 2: game saves, including Switch games on Switch 2.
-- 3DS: game saves, extra data, DSiWare and DS cartridges.
-- Undo, redo, search, a review of every change before writing, and a hex editor.
-- Repository support: add any editor repository by URL, then install and update editors from the app.
-- Any save file or folder can be added in Settings and linked to a game. GBA and DS saves link to a ROM with
-  the same name in the same folder or one up.
+- Backup before the first write; restore, export, and import from a folder.
+- Switch and Switch 2 game saves, including Switch games on Switch 2.
+- 3DS game saves, extra data, DSiWare and DS cartridges.
+- GBA and DS save files, linked to a ROM with the same name.
+- Undo and redo, search, a review of every change before writing, hex editor.
+- Editor repositories: add one by URL, install and update editors in the app.
 
 Editors: [savetinker-editors](https://github.com/mrissaoussama/savetinker-editors). Writing one:
-[docs/editors.md](docs/editors.md) and [savetinker-editor-template](https://github.com/mrissaoussama/savetinker-editor-template).
+[docs/editors.md](docs/editors.md), [savetinker-editor-template](https://github.com/mrissaoussama/savetinker-editor-template).
 
-## Releases
+## Requirements
+
+| Console | Needs |
+|---|---|
+| Switch | Atmosphère and the Homebrew Menu |
+| Switch 2 | A homebrew setup that runs ounce (libounce) `.nro` apps |
+| 3DS | Luma3DS and the Homebrew Launcher |
+| PC | Windows, or build from source |
+
+On Switch, the Homebrew Menu opened from the album has little memory. Editors that need more offer to relaunch
+through a game: hold R while the game starts.
+
+## Install
 
 | Console | File | Copy to |
 |---|---|---|
 | Switch | `SaveTinker.nro` | `/switch/SaveTinker/SaveTinker.nro` |
-| Switch 2 | `SaveTinker-switch2.nro` | `/switch/SaveTinker/SaveTinker.nro` |
+| Switch 2 | `SaveTinker-switch2.nro` | `/switch/SaveTinker/SaveTinker.nro` (rename it) |
 | 3DS | `SaveTinker.3dsx` | `/3ds/SaveTinker/SaveTinker.3dsx` |
+| Windows | `SaveTinker-windows.zip` | Any folder; run `SaveTinker.exe` |
 
-## Planned
+## Controls
 
-- More consoles
-- FTP
+| Button | Action |
+|---|---|
+| A | Open, edit, select |
+| B | Back |
+| X | Search, reload, refresh |
+| Y | Menu, sort, field actions |
+| L / R | Tab or page |
+| ZL / ZR | Undo / redo |
+| + | Write changes, exit |
+| - | Log |
+
+3DS: START is +, SELECT is -. PC keyboard: Enter, Esc, X, Y, Q/E, Ctrl+Z/Ctrl+Y, Ctrl+S, F1.
+
+## Data and backups
+
+| Console | Data folder |
+|---|---|
+| Switch, Switch 2 | `sdmc:/switch/SaveTinker` |
+| 3DS | `sdmc:/3ds/SaveTinker` |
+| PC | `console/SaveTinker` in the working folder (`--console <folder>` to change) |
+
+Backups go to `<data folder>/backups`, editors to `<data folder>/editors`. To restore: open the game, pick the
+save, then **Backups**. Only automatic backups are pruned; manual and original backups are kept.
 
 ## Building
 
 | Command | Needs |
 |---|---|
-| `scripts/build.sh pc` | [MSYS2](https://www.msys2.org) UCRT64: gcc, ninja, SDL2, curl |
+| `scripts/build.sh pc` | [MSYS2](https://www.msys2.org) UCRT64: gcc, cmake, ninja, pkgconf, SDL2, curl. Linux: g++ 14, SDL2, curl, OpenGL |
 | `scripts/build.sh switch` | [devkitPro](https://devkitpro.org/wiki/Getting_Started): `switch-dev`, `switch-sdl2`, `switch-curl`, `switch-mesa` |
-| `scripts/build.sh switch2` | [ounce-devkit](https://github.com/ouncebrew/ounce-devkit) in devkitPro |
-| `scripts/build.sh 3ds` | devkitPro: `3ds-dev`, `3ds-curl` |
+| `scripts/build.sh switch2` | [ounce-devkit](https://github.com/ouncebrew/ounce-devkit) on devkitPro, plus `switch-dev`, `switch-sdl2`, `switch-curl` |
+| `scripts/build.sh 3ds` | devkitPro: `3ds-dev`, `3ds-curl`, `3ds-mbedtls` |
 
 ## Command line
+
+`savetinker-cli` ships in `SaveTinker-windows.zip` and is built by `scripts/build.sh pc` (`build/pc/tools/cli/`).
 
 ```sh
 savetinker-cli validate my-editor/
@@ -47,7 +84,15 @@ savetinker-cli pack editors/ repo/ --name "My Editors"
 savetinker-cli inspect my-editor/main.lua
 ```
 
+## FAQ
+
+**My game has no editor.** Check the Editors tab after a refresh, add another repository, or write one
+([docs/editors.md](docs/editors.md)).
+
+**An editor says it needs a newer SaveTinker.** It uses a newer editor API; update the app.
+
+**Something went wrong after writing.** Restore the backup from the game's **Backups** list.
+
 ## License
 
-This project is licensed under the GNU GPLv3. Additional Terms 7.b and 7.c of GPLv3 apply to this. See
-[LICENSE](LICENSE) for details.
+GNU GPLv3. Additional terms 7.b and 7.c apply. See [LICENSE](LICENSE).

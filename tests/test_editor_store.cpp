@@ -39,6 +39,15 @@ TEST_CASE("packages are validated") {
     CHECK(st::openPackage(st::writeZip({{"main.lua", test::bytesOf("x")}})).error().find("manifest") != std::string::npos);
     CHECK(st::openPackage(st::writeZip({{"manifest.json", test::bytesOf(kManifest)}})).error().find("entry") != std::string::npos);
     CHECK(st::openPackage(st::writeZip({{"../evil.lua", test::bytesOf("x")}})).error().find("unsafe") != std::string::npos);
+    for (const char* name : {"con.lua", "data/NUL", "aux.txt.lua", "COM1.json", "lpt9", "main.lua.", "dir /a.lua", "a?.lua"}) {
+        auto files = editorFiles();
+        files.push_back({name, test::bytesOf("x")});
+        CHECK_MESSAGE(st::readZip(st::writeZip(files)).error().find("unsafe") != std::string::npos, name);
+    }
+    auto allowed = editorFiles();
+    allowed.push_back({"console.lua", test::bytesOf("x")});
+    allowed.push_back({"com10.lua", test::bytesOf("x")});
+    CHECK(st::readZip(st::writeZip(allowed)).has_value());
 
     st::PackageLimits tight;
     tight.maxTotalSize = 10;
@@ -70,6 +79,8 @@ TEST_CASE("install, list, load and remove editors") {
 
     REQUIRE(store.install(*package, "https://other.example/index.json", "def").has_value());
     CHECK(store.list().size() == 1);
+    CHECK_FALSE(std::filesystem::exists(dir.path() / "editors/.previous-author.game"));
+    CHECK_FALSE(std::filesystem::exists(dir.path() / "editors/.staging-author.game"));
     CHECK(store.find("author.game")->repoUrl == "https://other.example/index.json");
 
     REQUIRE(store.remove("author.game").has_value());

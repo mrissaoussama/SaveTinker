@@ -22,7 +22,7 @@ void drawGames(const std::vector<st::GameTarget>& games) {
         ImGui::BulletText("%s  %s  %s", st::platformDisplayName(game.platform).c_str(),
                           game.generic() ? (game.name.empty() ? tr("Any game") : trf("Any game ({})", game.name)).c_str()
                           : (game.name.empty() ? game.titleId : game.name + " (" + game.titleId + ")").c_str(),
-                          versions.empty() ? "" : ("versions " + versions).c_str());
+                          versions.empty() ? "" : trf("versions {}", versions).c_str());
     }
 }
 
@@ -44,10 +44,12 @@ const st::RepoEditorEntry* findRepoEditor(const st::RepoSource* repo, const std:
     return found == repo->index.editors.end() ? nullptr : &*found;
 }
 
-// A size or checksum that no longer matches usually means the repository was updated after it was last loaded.
+// A size or checksum mismatch usually means the repository changed since it was loaded.
 void downloadFailed(App& app, const std::string& error) {
     if (error.find("mismatch") == std::string::npos) return app.showMessage(tr("Download failed"), error);
-    app.toast(tr("Repository changed. Try again."), true);
+    app.showMessage(tr("Checksum mismatch"),
+                    tr("Download does not match the repository checksum. Refresh and retry. "
+                       "If it persists, the file may have been tampered with."));
     app.refreshRepos(false);
 }
 
@@ -80,7 +82,7 @@ void installDependencies(App& app, std::vector<st::Dependency> pending, std::vec
         if (!bytes) return [error = bytes.error()](App& app) { downloadFailed(app, error); };
         auto package = st::openPackage(*bytes);
         if (!package || package->manifest.id != entry.id)
-            return [](App& app) { app.showMessage(tr("This package is not valid"), tr("The package id does not match the repository listing.")); };
+            return [](App& app) { app.showMessage(tr("This package is not valid"), tr("Package id does not match the repository.")); };
         const auto hash = st::toHex(st::sha256(*bytes));
         return [package = std::move(*package), repoUrl, hash, pending, done](App& app) mutable {
             auto installed = app.editors().install(package, repoUrl, hash);
@@ -98,7 +100,7 @@ void offerDependencies(App& app, const st::EditorManifest& manifest) {
     std::string list;
     for (const auto& dependency : missing)
         list += "\n  " + dependency.id + (dependency.version == "*" ? "" : "  " + dependency.version);
-    app.confirm(tr("Install the libraries it needs?"), trf("{} needs:{}", manifest.name, list), tr("Install"),
+    app.confirm(tr("Install required libraries?"), trf("{} needs:{}", manifest.name, list), tr("Install"),
                 [missing](App& app) { installDependencies(app, missing); });
 }
 
@@ -112,7 +114,7 @@ void downloadAndInspect(App& app, const std::string& repoUrl, const st::RepoEdit
         auto package = st::openPackage(*bytes);
         if (!package) return [error = package.error()](App& app) { app.showMessage(tr("This package is not valid"), error); };
         if (package->manifest.id != entry.id)
-            return [](App& app) { app.showMessage(tr("This package is not valid"), tr("The package id does not match the repository listing.")); };
+            return [](App& app) { app.showMessage(tr("This package is not valid"), tr("Package id does not match the repository.")); };
         const auto hash = st::toHex(st::sha256(*bytes));
         return [package = std::move(*package), repoUrl, hash](App& app) mutable {
             std::optional<st::EditorPackage> previous;
@@ -123,7 +125,7 @@ void downloadAndInspect(App& app, const std::string& repoUrl, const st::RepoEdit
                 auto installed = app.editors().install(copy, repoUrl, hash);
                 if (!installed) return app.showMessage(tr("Install failed"), installed.error());
                 app.pop();
-                app.toast(copy.manifest.name + " installed");
+                app.toast(trf("{} installed", copy.manifest.name));
                 offerDependencies(app, copy.manifest);
             }));
         };
@@ -185,7 +187,7 @@ public:
                 if (auto removed = app.editors().remove(id); !removed) return app.showMessage(tr("Could not remove"), removed.error());
                 app.pop();
                 app.toast(tr("Editor removed"));
-            });
+            }, true);
         }
 
         ui::sectionTitle(tr("Games"));
@@ -229,7 +231,7 @@ public:
         if (repo && !repo->index.description.empty()) ui::dimText(repo->index.description);
         const auto status = std::ranges::find(app.repoStatuses(), url_, &st::RepoStatus::url);
         if (status != app.repoStatuses().end() && !status->error.empty())
-            ui::wrappedText((status->fromCache ? tr("Showing the offline copy. ") : "") + status->error, ui::color::Warning);
+            ui::wrappedText((status->fromCache ? tr("Offline copy.") + " " : "") + status->error, ui::color::Warning);
         if (!entry->enabled) ui::wrappedText(tr("This repository is disabled."), ui::color::Warning);
 
         ui::sectionTitle(tr("Editors"));
@@ -243,8 +245,8 @@ public:
                     const auto mine = st::Version::parse(installed->manifest.version);
                     const auto theirs = st::Version::parse(editor.version);
                     const bool newer = mine && theirs && *theirs > *mine;
-                    state = newer ? std::string(ui::glyph("â", "^")) + " v" + editor.version
-                                  : std::string(ui::glyph("â", "*"));
+                    state = newer ? std::string(ui::glyph("\xE2\x86\x91", "^")) + " v" + editor.version
+                                  : std::string(ui::glyph("\xE2\x97\x8F", "*"));
                     stateColor = newer ? ui::color::Accent : ui::color::Success;
                 }
                 std::string platforms;
@@ -285,7 +287,7 @@ private:
                 app.catalog().removeRepo(url);
                 app.saveSettings();
                 app.pop();
-            });
+            }, true);
         }
         ImGui::EndPopup();
     }
@@ -305,7 +307,7 @@ public:
         const auto* repo = findRepo(app, repoUrl_);
         const auto* entry = findRepoEditor(repo, id_);
         if (!entry) {
-            ui::emptyState(tr("No longer listed in this repository"));
+            ui::emptyState(tr("No longer in this repository"));
             return;
         }
         name_ = entry->name;
@@ -317,7 +319,7 @@ public:
             ui::dimText(trf("By {}", authors));
         }
         ui::dimText(trf("From {}", repo->index.name) + (entry->size ? "  \xC2\xB7  " + ui::formatSize(entry->size) : "") +
-                    (entry->updated.empty() ? "" : "  \xC2\xB7  updated " + entry->updated));
+                    (entry->updated.empty() ? "" : "  \xC2\xB7  " + trf("updated {}", entry->updated)));
         if (entry->sha256.empty())
             ui::wrappedText(tr("No checksum listed."), ui::color::Warning);
 
@@ -357,7 +359,7 @@ public:
     std::string title() const override { return title_; }
 
     std::vector<Hint> hints(const App&) const override {
-        std::vector<Hint> hints = {{"L", tr("File")}, {"R", tr("File")}, {"RS", tr("Scroll")}};
+        std::vector<Hint> hints = {{"L", tr("Scroll")}, {"R", tr("Scroll")}};
         if (previous_) hints.push_back({"X", showDiff_ ? tr("Show code") : tr("Show changes")});
         if (install_) hints.push_back({"+", tr("Install")});
         hints.push_back({"B", tr("Back")});
@@ -366,8 +368,6 @@ public:
 
     void draw(App& app) override {
         if (!app.modalOpen()) {
-            if (ui::pressed(ui::Button::L)) selectFile(-1);
-            if (ui::pressed(ui::Button::R)) selectFile(1);
             if (previous_ && ui::pressed(ui::Button::X)) showDiff_ = !showDiff_;
             if (install_ && ui::pressed(ui::Button::Plus)) {
                 auto action = install_;
@@ -379,14 +379,23 @@ public:
 
         const float listWidth = ImGui::GetFontSize() * 11;
         ImGui::BeginChild("##files", ImVec2(listWidth, 0), ImGuiChildFlags_NavFlattened);
+        // Up/down picks the file, so L/R and the C-stick are free to scroll the code (old 3DS has no C-stick).
+        if (firstFrame_) ui::cancelFocusRequest();
         for (std::size_t i = 0; i < package_.files.size(); ++i) {
             const auto& file = package_.files[i];
             const bool changed = previous_ && changedFile(file);
-            if (ui::row(file.path.c_str(), file.path, changed ? "\xE2\x97\x8F" : "", ui::color::Modified, i == fileIndex_).activated) {
+            if (firstFrame_ && i == fileIndex_) {
+                ImGui::SetKeyboardFocusHere();
+                ImGui::SetNavCursorVisible(true);
+            }
+            const auto result = ui::row(file.path.c_str(), file.path, changed ? ui::glyph("\xE2\x97\x8F", "*") : "", ui::color::Modified,
+                                        i == fileIndex_);
+            if ((result.activated || (result.focused && !firstFrame_)) && fileIndex_ != i) {
                 fileIndex_ = i;
                 scrollReset_ = true;
             }
         }
+        firstFrame_ = false;
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::BeginChild("##code", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
@@ -402,12 +411,6 @@ private:
         std::string file;
         st::CodeFinding finding;
     };
-
-    void selectFile(int delta) {
-        const auto count = static_cast<int>(package_.files.size());
-        fileIndex_ = static_cast<std::size_t>((static_cast<int>(fileIndex_) + delta + count) % count);
-        scrollReset_ = true;
-    }
 
     bool changedFile(const st::PackageFile& file) const {
         const auto* old = previous_->find(file.path);
@@ -441,10 +444,11 @@ private:
             ImGui::SetScrollY(0);
             scrollReset_ = false;
         }
-        const float step = ImGui::GetTextLineHeightWithSpacing() * 3;
+        const float page = std::max(ImGui::GetTextLineHeightWithSpacing() * 3, ImGui::GetWindowHeight() * 0.8f);
         auto held = [](ImGuiKey a, ImGuiKey b) { return ImGui::IsKeyPressed(a, true) || ImGui::IsKeyPressed(b, true); };
-        if (held(ImGuiKey_GamepadRStickDown, ImGuiKey_PageDown)) ImGui::SetScrollY(ImGui::GetScrollY() + step * 4);
-        if (held(ImGuiKey_GamepadRStickUp, ImGuiKey_PageUp)) ImGui::SetScrollY(ImGui::GetScrollY() - step * 4);
+        if (ImGui::GetIO().WantTextInput) return;
+        if (held(ImGuiKey_GamepadRStickDown, ImGuiKey_PageDown) || ui::pressed(ui::Button::R, true)) ImGui::SetScrollY(ImGui::GetScrollY() + page);
+        if (held(ImGuiKey_GamepadRStickUp, ImGuiKey_PageUp) || ui::pressed(ui::Button::L, true)) ImGui::SetScrollY(ImGui::GetScrollY() - page);
     }
 
     void drawCode(const st::PackageFile& file) {
@@ -533,6 +537,7 @@ private:
     std::size_t fileIndex_ = 0;
     bool showDiff_ = false;
     bool scrollReset_ = false;
+    bool firstFrame_ = true;
 };
 
 }

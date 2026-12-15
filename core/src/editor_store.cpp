@@ -1,6 +1,8 @@
 #include "savetinker/editor_store.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <chrono>
 #include <format>
 #include <fstream>
@@ -21,15 +23,33 @@ namespace {
 
 constexpr const char* kOriginFile = ".savetinker.json";
 
+// Names Windows maps to devices whatever the extension (NUL.txt is NUL), and names it silently
+// trims (a trailing dot or space), which would let two package paths land on one file.
+bool isPortableComponent(std::string_view name) {
+    if (name.empty() || name.back() == '.' || name.back() == ' ') return name == "." || name == "..";
+    std::string stem(name.substr(0, name.find('.')));
+    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+    for (auto& c : stem) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (const char* device : {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"})
+        if (stem == device) return false;
+    if (stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '0' && stem[3] <= '9') return false;
+    return std::ranges::none_of(name, [](unsigned char c) { return c < 0x20 || std::strchr("<>\"|?*", c); });
+}
+
 bool isSafePackagePath(std::string_view path) {
     if (path.empty() || path.front() == '/' || path.find('\\') != std::string_view::npos ||
         path.find(':') != std::string_view::npos)
         return false;
+    for (std::size_t start = 0; start <= path.size();) {
+        const auto end = std::min(path.find('/', start), path.size());
+        if (!isPortableComponent(path.substr(start, end - start))) return false;
+        start = end + 1;
+    }
     try {
         const fs::path normalized = fs::path(path).lexically_normal();
         return !normalized.empty() && *normalized.begin() != ".." && normalized.generic_string() == path;
     } catch (const std::exception&) {
-        return false;  // a name the file system cannot hold (bad UTF-8 on Windows)
+        return false;  // bad UTF-8 on Windows
     }
 }
 
@@ -43,6 +63,7 @@ void writeFile(const fs::path& path, ByteView data) {
     fs::create_directories(path.parent_path());
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    stream.close();
     if (!stream) throw std::runtime_error("cannot write " + path.string());
 }
 
@@ -135,9 +156,10 @@ std::vector<InstalledEditorInfo> EditorStore::list(std::vector<BrokenEditor>* br
     std::vector<InstalledEditorInfo> editors;
     std::error_code error;
     if (!fs::is_directory(root_, error)) return editors;
-    for (const auto& entry : fs::directory_iterator(root_)) {
+    for (const auto& entry : fs::directory_iterator(root_, error)) {
         const auto name = entry.path().filename().string();
-        if (!entry.is_directory() || name.starts_with('_') || name.starts_with('.')) continue;
+        std::error_code ignored;
+        if (!entry.is_directory(ignored) || name.starts_with('_') || name.starts_with('.')) continue;
         try {
             const auto manifestBytes = readFile(entry.path() / "manifest.json");
             auto manifest = parseManifest(std::string_view(reinterpret_cast<const char*>(manifestBytes.data()), manifestBytes.size()));
@@ -146,10 +168,14 @@ std::vector<InstalledEditorInfo> EditorStore::list(std::vector<BrokenEditor>* br
             std::ifstream originStream(entry.path() / kOriginFile);
             if (originStream) {
                 const auto origin = nlohmann::json::parse(originStream, nullptr, false);
+                auto text = [&](const char* key) {
+                    auto found = origin.find(key);
+                    return found != origin.end() && found->is_string() ? found->get<std::string>() : std::string();
+                };
                 if (origin.is_object()) {
-                    info.repoUrl = origin.value("repo_url", "");
-                    info.packageSha256 = origin.value("sha256", "");
-                    info.installedAt = origin.value("installed_at", "");
+                    info.repoUrl = text("repo_url");
+                    info.packageSha256 = text("sha256");
+                    info.installedAt = text("installed_at");
                 }
             }
             editors.push_back(std::move(info));
@@ -192,10 +218,12 @@ std::expected<InstalledEditorInfo, std::string> EditorStore::install(const Edito
     const auto& id = package.manifest.id;
     if (!isValidEditorId(id) || id.starts_with('_') || id.starts_with('.')) return std::unexpected("invalid editor id");
     const fs::path staging = root_ / (".staging-" + id);
+    const fs::path previous = root_ / (".previous-" + id);
     const fs::path target = root_ / id;
     std::error_code ignored;
     try {
         fs::remove_all(staging);
+        fs::remove_all(previous);
         for (const auto& file : package.files) {
             if (!isSafePackagePath(file.path)) throw std::runtime_error("unsafe path: " + file.path);
             writeFile(staging / file.path, file.content);
@@ -206,8 +234,16 @@ std::expected<InstalledEditorInfo, std::string> EditorStore::install(const Edito
                                        {"installed_at", std::format("{:%Y-%m-%dT%H:%M:%SZ}", now)}};
         const auto originText = origin.dump(2);
         writeFile(staging / kOriginFile, ByteView(reinterpret_cast<const std::uint8_t*>(originText.data()), originText.size()));
-        fs::remove_all(target);
-        fs::rename(staging, target);
+        // Move the old copy aside rather than delete it, so a failed swap can put it back.
+        const bool replacing = fs::exists(target);
+        if (replacing) fs::rename(target, previous);
+        try {
+            fs::rename(staging, target);
+        } catch (...) {
+            if (replacing) fs::rename(previous, target, ignored);
+            throw;
+        }
+        fs::remove_all(previous, ignored);
     } catch (const std::exception& error) {
         fs::remove_all(staging, ignored);
         return std::unexpected(std::string("install failed: ") + error.what());
