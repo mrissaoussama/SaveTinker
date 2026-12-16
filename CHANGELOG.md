@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Show (Games, Editors) opens a list of switches; several can be on. A console also lists editors for any console.
+- Interface size and Language open a menu instead of stepping with Left/Right.
+- Editor details: game lines wrap; a Repository section shows where the editor came from (the repository's
+  homepage, or its GitHub page).
 - 3DS: settings are saved (renaming over the old file failed there, so changes were lost on restart), and
   saving no longer stalls the screen. The log rotates again.
 - 3DS: start-up reuses which games have saves; Reload (X) checks them all again. Game cards are always checked.

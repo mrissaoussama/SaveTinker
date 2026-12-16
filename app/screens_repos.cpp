@@ -15,20 +15,38 @@ namespace app {
 
 namespace {
 
+// One wrapped line per game: long names and title ids no longer run off the screen.
 void drawGames(const std::vector<st::GameTarget>& games) {
+    const std::string separator = "  \xC2\xB7  ";
     for (const auto& game : games) {
         std::string versions;
         for (const auto& version : game.versions) versions += (versions.empty() ? "" : ", ") + version;
-        ImGui::BulletText("%s  %s  %s", st::platformDisplayName(game.platform).c_str(),
-                          game.generic() ? (game.name.empty() ? tr("Any game") : trf("Any game ({})", game.name)).c_str()
-                          : (game.name.empty() ? game.titleId : game.name + " (" + game.titleId + ")").c_str(),
-                          versions.empty() ? "" : trf("versions {}", versions).c_str());
+        std::string line = game.generic() ? (game.name.empty() ? tr("Any game") : trf("Any game ({})", game.name))
+                                          : (game.name.empty() ? game.titleId : game.name + " (" + game.titleId + ")");
+        line += separator + st::platformDisplayName(game.platform);
+        if (!versions.empty()) line += separator + trf("versions {}", versions);
+        ImGui::Bullet();
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", line.c_str());
     }
 }
 
-void drawLink(const std::string& label, const std::string& url) {
+// The repository's own homepage; else, for an index on raw.githubusercontent.com, its GitHub page; else the index.
+std::string repoPage(const std::string& indexUrl, const st::RepoSource* source) {
+    if (source && !source->index.homepage.empty()) return source->index.homepage;
+    constexpr std::string_view raw = "https://raw.githubusercontent.com/";
+    if (!indexUrl.starts_with(raw)) return indexUrl;
+    const auto rest = std::string_view(indexUrl).substr(raw.size());
+    const auto owner = rest.find('/');
+    const auto repo = owner == std::string_view::npos ? owner : rest.find('/', owner + 1);
+    if (repo == std::string_view::npos) return indexUrl;
+    return "https://github.com/" + std::string(rest.substr(0, repo));
+}
+
+void drawLink(const std::string& label, const std::string& url, const std::string& name = {}) {
     if (url.empty()) return;
     ui::sectionTitle(label);
+    if (!name.empty()) ImGui::TextUnformatted(name.c_str());
     ui::dimText(url);
     ui::qrCode(url, ImGui::GetFontSize() * 6);
 }
@@ -192,6 +210,7 @@ public:
 
         ui::sectionTitle(tr("Games"));
         drawGames(manifest.games);
+        if (!editor->repoUrl.empty()) drawLink(tr("Repository"), repoPage(editor->repoUrl, repo), repo ? repo->index.name : "");
         drawLink(tr("Source"), manifest.source);
     }
 
@@ -339,6 +358,7 @@ public:
         }
         ui::sectionTitle(tr("Games"));
         drawGames(entry->games);
+        drawLink(tr("Repository"), repoPage(repoUrl_, repo), repo->index.name);
         drawLink(tr("Source"), entry->source);
     }
 

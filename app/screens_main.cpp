@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <functional>
+#include <set>
 #include <format>
 
 #include "app.hpp"
@@ -83,15 +85,29 @@ bool containsNoCase(std::string_view text, const std::string& lowerQuery) {
     return lowerQuery.empty() || lowerAscii(text).find(lowerQuery) != std::string::npos;
 }
 
-// What a list shows: "all", a named group, or a platform id.
-struct ListFilter {
-    std::string query;
-    std::string show = "all";
-};
+// Choices in one group widen the list (Switch or 3DS); groups narrow it (with editors, and 3DS).
+enum FilterGroup { kKindGroup, kConsoleGroup };
 
 struct FilterChoice {
     std::string id;
     std::string label;
+    FilterGroup group;
+};
+
+struct ListFilter {
+    std::string query;
+    std::set<std::string> show;  // empty: everything
+
+    template <typename Matches>
+    bool passes(const std::vector<FilterChoice>& choices, FilterGroup group, Matches matches) const {
+        bool any = false;
+        for (const auto& choice : choices) {
+            if (choice.group != group || !show.contains(choice.id)) continue;
+            any = true;
+            if (matches(choice.id)) return true;
+        }
+        return !any;
+    }
 };
 
 bool gameRow(App& app, const TitleEntry& title, std::size_t installedEditors, std::size_t repoEditors) {
@@ -184,24 +200,50 @@ public:
     }
 
 private:
-    // Search and a "Show" choice at the top of a list. Left/Right or A on Show steps through the choices.
+    // Search, and a "Show" row that opens a list of switches, at the top of a list.
     void drawFilterRows(App& app, ListFilter& filter, const std::vector<FilterChoice>& choices, const std::string& searchHint) {
         if (ui::row("##search", tr("Search"), filter.query.empty() ? searchHint : "\"" + filter.query + "\"",
                     filter.query.empty() ? ui::color::TextDim : ui::color::Accent)
                 .activated)
             openSearch(app, filter);
-        std::size_t index = 0;
-        for (std::size_t i = 0; i < choices.size(); ++i)
-            if (choices[i].id == filter.show) index = i;
-        const auto result = ui::row("##show", tr("Show"), ui::stepper(choices[index].label),
-                                    index ? ui::color::Accent : ui::color::TextDim);
-        const int step = ui::horizontalInput(result.id, result.focused);
-        if (step || result.activated) {
-            const auto count = static_cast<std::ptrdiff_t>(choices.size());
-            const auto next = (static_cast<std::ptrdiff_t>(index) + (step ? step : 1) + count) % count;
-            filter.show = choices[static_cast<std::size_t>(next)].id;
+        std::string shown;
+        for (const auto& choice : choices)
+            if (filter.show.contains(choice.id)) shown += (shown.empty() ? "" : ", ") + choice.label;
+        if (ui::row("##show", tr("Show"), shown.empty() ? tr("All") : shown, shown.empty() ? ui::color::TextDim : ui::color::Accent)
+                .activated)
+            ImGui::OpenPopup("##filter");
+        drawFilterPopup(filter, choices);
+        ImGui::Spacing();
+    }
+
+    static void drawFilterPopup(ListFilter& filter, const std::vector<FilterChoice>& choices) {
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowPos(display * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(std::min(ImGui::GetFontSize() * 20, display.x * 0.9f), 0));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(display.x * 0.9f, display.y * 0.85f));
+        if (!ImGui::BeginPopup("##filter")) return;
+        for (std::size_t i = 0; i < choices.size(); ++i) {
+            const auto& choice = choices[i];
+            if (i == 0 || choice.group != choices[i - 1].group)
+                ui::sectionTitle(choice.group == kKindGroup ? tr("Show") : tr("Consoles"));
+            const ImVec2 start = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x;
+            const bool on = filter.show.contains(choice.id);
+            ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
+            const bool activated = ui::row(("##f" + choice.id).c_str(), choice.label).activated;
+            ImGui::PopItemFlag();
+            if (activated) {
+                if (on) filter.show.erase(choice.id);
+                else filter.show.insert(choice.id);
+            }
+            ui::toggleSwitch(ImVec2(start.x + width - ImGui::GetFontSize() * 0.6f, start.y), ui::rowHeight(), filter.show.contains(choice.id));
         }
         ImGui::Spacing();
+        ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
+        if (ui::row("##all", tr("Show all")).activated) filter.show.clear();
+        ImGui::PopItemFlag();
+        if (ui::row("##done", tr("Done"), "", ui::color::Accent).activated) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 
     static void openSearch(App& app, ListFilter& filter) {
@@ -268,7 +310,7 @@ private:
         if (gameRowsRevision_ != app.listRevision() || gameRows_.size() != titles.size()) {
             const auto installedEditors = app.editors().list();
             gameRows_.clear();
-            gameChoices_ = {{"all", tr("All")}, {"editors", tr("With editors")}};
+            gameChoices_ = {{"editors", tr("With editors"), kKindGroup}};
             for (const auto& title : titles) {
                 const auto& platform = title.info.platform;
                 const auto& titleId = title.info.titleId;
@@ -281,7 +323,7 @@ private:
                 });
                 gameRows_.push_back({&title, static_cast<std::size_t>(installed), static_cast<std::size_t>(inRepos)});
                 if (std::ranges::none_of(gameChoices_, [&](const FilterChoice& c) { return c.id == platform; }))
-                    gameChoices_.push_back({platform, st::platformDisplayName(platform)});
+                    gameChoices_.push_back({platform, st::platformDisplayName(platform), kConsoleGroup});
             }
             gameRowsRevision_ = app.listRevision();
         }
@@ -292,8 +334,8 @@ private:
         for (const auto& row : gameRows_) {
             const auto& info = row.title->info;
             if (!containsNoCase(info.name, query) && !containsNoCase(info.titleId, query)) continue;
-            if (gameFilter_.show == "editors" && row.installed == 0) continue;
-            if (gameFilter_.show != "all" && gameFilter_.show != "editors" && info.platform != gameFilter_.show) continue;
+            if (!gameFilter_.passes(gameChoices_, kKindGroup, [&](const std::string&) { return row.installed > 0; })) continue;
+            if (!gameFilter_.passes(gameChoices_, kConsoleGroup, [&](const std::string& id) { return info.platform == id; })) continue;
             rows.push_back(row);
         }
         if (rows.empty()) ui::dimText(tr("No games match."));
@@ -311,22 +353,26 @@ private:
             ui::emptyState(tr("No editors installed"), trf("Editor folder: {}", st::pathToUtf8(app.editors().root())));
             return;
         }
-        std::vector<FilterChoice> choices = {{"all", tr("All")}, {"games", tr("Game editors")}, {"generic", tr("Generic")}};
+        std::vector<FilterChoice> choices = {{"games", tr("Game editors"), kKindGroup}, {"generic", tr("Generic"), kKindGroup}};
         for (const auto& editor : editors)
             for (const auto& platform : editor.manifest.platforms())
                 if (std::ranges::none_of(choices, [&](const FilterChoice& c) { return c.id == platform; }))
-                    choices.push_back({platform, st::platformDisplayName(platform)});
+                    choices.push_back({platform, st::platformDisplayName(platform), kConsoleGroup});
         drawFilterRows(app, editorFilter_, choices, tr("Name or game"));
         const auto query = lowerAscii(editorFilter_.query);
         bool any = false;
         for (const auto& editor : editors) {
             const auto& manifest = editor.manifest;
-            const auto& show = editorFilter_.show;
-            if (show == "games" && (manifest.library() || manifest.generic())) continue;
-            if (show == "generic" && !manifest.generic()) continue;
-            if (show != "all" && show != "games" && show != "generic" &&
-                (manifest.library() || !std::ranges::contains(manifest.platforms(), show)))
-                continue;
+            const bool kind = editorFilter_.passes(choices, kKindGroup, [&](const std::string& id) {
+                return id == "generic" ? manifest.generic() : !manifest.library() && !manifest.generic();
+            });
+            const bool console = editorFilter_.passes(choices, kConsoleGroup, [&](const std::string& id) {
+                // An editor for any console also runs on the one picked.
+                const auto platforms = manifest.platforms();
+                return !manifest.library() &&
+                       (std::ranges::contains(platforms, id) || std::ranges::contains(platforms, std::string(st::kAnyTitle)));
+            });
+            if (!kind || !console) continue;
             if (!query.empty() && !containsNoCase(manifest.name, query) && !containsNoCase(manifest.id, query) &&
                 std::ranges::none_of(manifest.games, [&](const st::GameTarget& game) {
                     return containsNoCase(game.name, query) || containsNoCase(game.titleId, query);
@@ -620,15 +666,14 @@ private:
             int index = 2;
             for (int i = 0; i < count; ++i)
                 if (std::abs(sizes[i] - settings.uiScale) < 0.01f) index = i;
-            const auto result = ui::row("##scale", tr("Interface size"), ui::stepper(tr(names[index])));
-            const int step = ui::horizontalInput(result.id, result.focused);
-            int next = index;
-            if (step < 0) next = std::max(0, index - 1);
-            if (step > 0) next = std::min(count - 1, index + 1);
-            if (result.activated) next = (index + 1) % count;
-            if (next != index) {
-                settings.uiScale = sizes[next];
-                changed = true;
+            if (ui::row("##scale", tr("Interface size"), tr(names[index])).activated) {
+                std::vector<std::pair<std::string, std::function<void(App&)>>> options;
+                for (int i = 0; i < count; ++i)
+                    options.push_back({(i == index ? std::string(ui::glyph("\xE2\x80\xA2", "*")) + " " : std::string()) + tr(names[i]), [size = sizes[i]](App& app) {
+                                           app.settings().uiScale = size;
+                                           app.saveSettings();
+                                       }});
+                app.choose(tr("Interface size"), "", std::move(options));
             }
         }
         {
@@ -636,16 +681,15 @@ private:
             std::size_t index = 0;
             for (std::size_t i = 0; i < languages_.size(); ++i)
                 if (languages_[i] == settings.language) index = i;
-            const auto result = ui::row("##lang", tr("Language"), ui::stepper(languageName(languages_[index])));
-            const int step = ui::horizontalInput(result.id, result.focused);
-            std::size_t next = index;
-            if (result.activated) next = (index + 1) % languages_.size();
-            if (step > 0) next = std::min(index + 1, languages_.size() - 1);
-            if (step < 0 && index > 0) next = index - 1;
-            if (next != index) {
-                settings.language = languages_[next];
-                changed = true;
-                app.applyLanguage();
+            if (ui::row("##lang", tr("Language"), languageName(languages_[index])).activated) {
+                std::vector<std::pair<std::string, std::function<void(App&)>>> options;
+                for (std::size_t i = 0; i < languages_.size(); ++i)
+                    options.push_back({(i == index ? std::string(ui::glyph("\xE2\x80\xA2", "*")) + " " : std::string()) + languageName(languages_[i]), [language = languages_[i]](App& app) {
+                                           app.settings().language = language;
+                                           app.saveSettings();
+                                           app.applyLanguage();
+                                       }});
+                app.choose(tr("Language"), "", std::move(options));
             }
         }
 
