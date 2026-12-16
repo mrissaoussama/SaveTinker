@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A field changed several times in a row is listed once in the changes.
 - Show (Games, Editors) opens a list of switches; several can be on. A console also lists editors for any console.
 - Interface size and Language open a menu instead of stepping with Left/Right.
 - Editor details: game lines wrap; a Repository section shows where the editor came from (the repository's

@@ -89,6 +89,18 @@ TEST_CASE("original content is shown on request and only edited files are touche
     CHECK(document.touchedFiles() == std::vector<std::string>{"a"});
 }
 
+TEST_CASE("repeated edits through a widget not yet refreshed list the field once") {
+    Session s(kFields);
+    const auto gold = s.node("Gold");
+    REQUIRE(s.session->setValue(gold, UiValue{std::int64_t{11}}).has_value());
+    REQUIRE(s.session->setValue(gold, UiValue{std::int64_t{12}}).has_value());
+    REQUIRE(s.session->setValue(gold, UiValue{std::int64_t{13}}).has_value());
+    const auto changes = s.session->fieldChanges();
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].before == "10");
+    CHECK(changes[0].after == "13");
+}
+
 TEST_CASE("edited fields are listed with their loaded and current values, and can be reset") {
     Session s(kFields);
     REQUIRE(s.session->setValue(s.node("Gold"), UiValue{std::int64_t{99}}).has_value());

@@ -846,11 +846,18 @@ std::expected<UiValue, std::string> EditorSession::originalValue(const UiNode& n
 }
 
 const EditorSession::Tracked* EditorSession::findTracked(const UiNode& node) {
-    // Several bindings can share a widget id (e.g. a selected-slot page), so the value must match too.
+    // Several bindings can share a widget id (e.g. a selected-slot page), so the value must match too. The live value
+    // is read: the widget's copy is stale after quick repeated edits, and the field was then listed once per edit.
+    std::optional<UiValue> live;
     for (const auto& item : tracked_) {
         if (item.node.id != node.id) continue;
+        if (!live) {
+            if (!node.bindingRef) return nullptr;
+            auto read = readBinding(refsTable_, node.bindingRef);
+            live = read ? std::move(*read) : node.value;
+        }
         auto current = readBinding(trackedTable_, item.bindingRef);
-        if (current && valuesEqual(*current, node.value)) return &item;
+        if (current && valuesEqual(*current, *live)) return &item;
     }
     return nullptr;
 }
