@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 3DS: the title cache is read in one go at start-up. The log shows how long loading games took, by step.
+- Holding Y no longer opens a list of "(Untitled)" windows.
 - A field changed several times in a row is listed once in the changes.
 - Show (Games, Editors) opens a list of switches; several can be on. A console also lists editors for any console.
 - Interface size and Language open a menu instead of stepping with Left/Right.

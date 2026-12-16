@@ -75,6 +75,7 @@ public:
     }
     void setScanProgress(ScanProgress progress) override { inner_->setScanProgress(std::move(progress)); }
     void requestFullScan() override { inner_->requestFullScan(); }
+    std::string scanReport() const override { return inner_->scanReport(); }
 
 private:
     struct Found {

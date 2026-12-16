@@ -195,8 +195,12 @@ void App::startTitleReload() {
             st::Platform& platform;
             ~Reset() { platform.setScanProgress({}); }
         } reset{*platform_};
+        const auto started = std::chrono::steady_clock::now();
         auto scan = scanTitles(*platform_, hideSystemSaves);
-        return [scan = std::move(scan)](App& app) mutable {
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        std::string report = platform_->scanReport();
+        return [scan = std::move(scan), took, report = std::move(report)](App& app) mutable {
+            app.log("titles", std::format("loaded in {:.2f}s{}", took, report.empty() ? "" : " (" + report + ")"));
             app.titles_ = std::move(scan.titles);
             ++app.titlesRevision_;
             app.userNames_ = std::move(scan.userNames);

@@ -123,6 +123,8 @@ public:
     virtual void setScanProgress(ScanProgress progress) { scanProgress_ = std::move(progress); }
     // The next titles() checks every title for saves again, not only the ones it has not seen before.
     virtual void requestFullScan() {}
+    // How long the last titles() took, by step, for the log. Empty where nothing is measured.
+    virtual std::string scanReport() const { return {}; }
 
 protected:
     void reportScan(std::size_t done, std::size_t total) const {

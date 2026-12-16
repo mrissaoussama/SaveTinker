@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <format>
 #include <iterator>
 #include <fstream>
@@ -342,6 +344,29 @@ std::vector<CtrPlatform::InstalledTitle> CtrPlatform::scan() {
 
 namespace {
 constexpr char kDetailsMagic[4] = {'S', 'T', 'D', '1'};
+
+// Reads cache records from a file held in memory.
+struct Reader {
+    std::vector<std::uint8_t> data;
+    std::size_t at = 0;
+    template <typename T>
+    bool get(T& value) {
+        if (data.size() - at < sizeof(T)) return false;
+        std::memcpy(&value, data.data() + at, sizeof(T));
+        at += sizeof(T);
+        return true;
+    }
+    bool bytes(Bytes& out, std::size_t size) {
+        if (data.size() - at < size) return false;
+        out.assign(data.begin() + static_cast<std::ptrdiff_t>(at), data.begin() + static_cast<std::ptrdiff_t>(at + size));
+        at += size;
+        return true;
+    }
+    bool magic(const char (&expected)[4]) {
+        char seen[4] = {};
+        return get(seen) && std::equal(seen, seen + 4, expected);
+    }
+};
 constexpr char kSavesMagic[4] = {'S', 'T', 'S', '1'};
 
 void writeWhole(const std::filesystem::path& path, const std::vector<char>& data) {
@@ -358,14 +383,13 @@ void put(std::vector<char>& out, const T& value) {
 void CtrPlatform::loadSavesCache() {
     if (savesLoaded_) return;
     savesLoaded_ = true;
-    std::ifstream in(dataRoot() / "cache" / "saves.bin", std::ios::binary);
-    char magic[4] = {};
+    Reader in{readWholeFile(dataRoot() / "cache" / "saves.bin")};
     std::uint32_t count = 0;
-    if (!in.read(magic, 4) || !std::equal(magic, magic + 4, kSavesMagic) || !in.read(reinterpret_cast<char*>(&count), 4)) return;
+    if (!in.magic(kSavesMagic) || !in.get(count)) return;
     for (std::uint32_t i = 0; i < count; ++i) {
         std::uint64_t id = 0;
         std::uint8_t mask = 0;
-        if (!in.read(reinterpret_cast<char*>(&id), 8) || !in.read(reinterpret_cast<char*>(&mask), 1)) break;
+        if (!in.get(id) || !in.get(mask)) break;
         savesCache_[id] = mask;
     }
 }
@@ -384,19 +408,17 @@ Bytes CtrPlatform::details(const InstalledTitle& title) {
     const auto cachePath = dataRoot() / "cache" / "titles.bin";
     if (!detailsLoaded_) {
         detailsLoaded_ = true;
-        std::ifstream in(cachePath, std::ios::binary);
-        char magic[4] = {};
+        // One read: a stream read the SD card in small, slow pieces.
+        Reader in{readWholeFile(cachePath)};
         std::uint32_t count = 0;
-        if (in.read(magic, 4) && std::equal(magic, magic + 4, kDetailsMagic) && in.read(reinterpret_cast<char*>(&count), 4)) {
+        if (in.magic(kDetailsMagic) && in.get(count)) {
             for (std::uint32_t i = 0; i < count; ++i) {
                 std::uint64_t id = 0;
                 std::uint16_t version = 0;
                 std::uint32_t size = 0;
-                if (!in.read(reinterpret_cast<char*>(&id), 8) || !in.read(reinterpret_cast<char*>(&version), 2) ||
-                    !in.read(reinterpret_cast<char*>(&size), 4) || size > kBannerSize + kSmdhSize)
-                    break;
-                Bytes data(size);
-                if (size && !in.read(reinterpret_cast<char*>(data.data()), size)) break;
+                if (!in.get(id) || !in.get(version) || !in.get(size) || size > kBannerSize + kSmdhSize) break;
+                Bytes data;
+                if (!in.bytes(data, size)) break;
                 detailsCache_[{id, version}] = std::move(data);
             }
         }
@@ -476,7 +498,13 @@ std::vector<TitleInfo> CtrPlatform::titles() {
     if (cfgReady_) CFGU_GetSystemLanguage(&language);
     std::vector<TitleInfo> result;
     scannedSaves_.clear();
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    double probeTime = 0, detailsTime = 0, parseTime = 0;
+    std::size_t probed = 0;
+    auto seconds = [](Clock::time_point from) { return std::chrono::duration<double>(Clock::now() - from).count(); };
     const auto titles = scan();
+    const double scanTime = seconds(started);
     FS_Archive twl = 0;
     if (R_FAILED(FSUSER_OpenArchive(&twl, ARCHIVE_NAND_TWL_FS, fsMakePath(PATH_EMPTY, "")))) twl = 0;
     loadSavesCache();
@@ -492,7 +520,10 @@ std::vector<TitleInfo> CtrPlatform::titles() {
             if (cached->second & 1) found.push_back({formatTitleId(title.id), SaveKind::Device});
             if (cached->second & 2) found.push_back({formatTitleId(title.id), SaveKind::ExtData});
         } else {
+            const auto probe = Clock::now();
             found = titleSaves(title.id, title.mediaType, title.dsiWare, twl);
+            probeTime += seconds(probe);
+            ++probed;
         }
         std::uint8_t mask = 0;
         for (const auto& save : found) mask |= save.kind == SaveKind::ExtData ? 2 : 1;
@@ -506,8 +537,12 @@ std::vector<TitleInfo> CtrPlatform::titles() {
         // Version 0 is a game with no update installed; "v0.0.0" in the list says nothing useful.
         if (info.version) info.displayVersion = formatVersion(static_cast<std::uint16_t>(info.version));
         info.addOns = title.addOns;
+        const auto detailsStart = Clock::now();
         const Bytes raw = details(title);
+        detailsTime += seconds(detailsStart);
+        const auto parseStart = Clock::now();
         auto parsed = title.dsiWare ? parseDsBanner(raw, language) : parseSmdh(raw, language);
+        parseTime += seconds(parseStart);
         if (auto& smdh = parsed) {
             info.name = std::move(smdh->shortTitle);
             info.publisher = std::move(smdh->publisher);
@@ -523,7 +558,12 @@ std::vector<TitleInfo> CtrPlatform::titles() {
     }
     scanFresh_ = true;
     if (twl) FSUSER_CloseArchive(twl);
+    const auto storeStart = Clock::now();
     saveDetailsCache();
+    scanReport_ = std::format("{} titles, {} with saves, {} probed: list {:.2f}s, probe {:.2f}s, names {:.2f}s, icons {:.2f}s, "
+                              "store {:.2f}s, total {:.2f}s",
+                              titles.size(), result.size(), probed, scanTime, probeTime, detailsTime, parseTime,
+                              seconds(storeStart), seconds(started));
     if (dsCard_) {
         TitleInfo card;
         card.platform = "nds";

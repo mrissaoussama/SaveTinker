@@ -1,6 +1,7 @@
 #include <3ds.h>
 #include <citro3d.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include "app.hpp"
 #include "imgui_impl_citro3d.hpp"
@@ -60,6 +61,10 @@ int main(int argc, char** argv) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     auto& io = ImGui::GetIO();
+    // Holding Y (or Ctrl+Tab) would open ImGui's window list, which only shows "(Untitled)" for our dialogs.
+    ImGui::GetCurrentContext()->ConfigNavWindowingWithGamepad = false;
+    ImGui::GetCurrentContext()->ConfigNavWindowingKeyNext = 0;
+    ImGui::GetCurrentContext()->ConfigNavWindowingKeyPrev = 0;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;

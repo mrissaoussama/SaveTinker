@@ -30,6 +30,22 @@ void replaceFile(const fs::path& from, const fs::path& to, std::error_code& erro
     fs::remove(aside, ignored);
 }
 
+std::vector<std::uint8_t> readWholeFile(const fs::path& path) {
+    std::vector<std::uint8_t> data;
+    std::FILE* file = std::fopen(path.string().c_str(), "rb");
+    if (!file) return data;
+    if (std::fseek(file, 0, SEEK_END) == 0) {
+        const long size = std::ftell(file);
+        if (size > 0 && std::fseek(file, 0, SEEK_SET) == 0) {
+            data.resize(static_cast<std::size_t>(size));
+            std::setvbuf(file, nullptr, _IONBF, 0);
+            if (std::fread(data.data(), 1, data.size(), file) != data.size()) data.clear();
+        }
+    }
+    std::fclose(file);
+    return data;
+}
+
 bool writeFileReplacing(const fs::path& path, std::span<const std::uint8_t> data) {
     std::error_code error;
     fs::create_directories(path.parent_path(), error);

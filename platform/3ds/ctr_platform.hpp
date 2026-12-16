@@ -47,8 +47,10 @@ private:
     std::map<std::string, InstalledTitle> installed_;
     std::vector<SaveInfo> scannedSaves_;
     bool scanFresh_ = false;
+    std::string scanReport_;
 public:
     void requestFullScan() override { fullScan_ = true; }
+    std::string scanReport() const override { return scanReport_; }
 private:
     std::map<std::pair<std::uint64_t, std::uint16_t>, Bytes> detailsCache_;
     bool detailsLoaded_ = false;

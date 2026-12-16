@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <span>
 #include <system_error>
+#include <vector>
 
 namespace st {
 
@@ -14,5 +15,8 @@ void replaceFile(const std::filesystem::path& from, const std::filesystem::path&
 // Writes `data` to a temporary file in one call and moves it over `path`. False if anything failed; `path` is then
 // unchanged. One call matters on 3DS, where a stream writes the SD card in small, slow pieces.
 bool writeFileReplacing(const std::filesystem::path& path, std::span<const std::uint8_t> data);
+
+// The whole file in one read, or nothing if it cannot be read. Same reason as above.
+std::vector<std::uint8_t> readWholeFile(const std::filesystem::path& path);
 
 }
