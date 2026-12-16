@@ -21,6 +21,12 @@ add_library(qrcodegen STATIC qrcodegen/qrcodegen.cpp)
 target_include_directories(qrcodegen SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/qrcodegen)
 target_compile_options(qrcodegen PRIVATE -w)
 
+if(NINTENDO_3DS)
+    add_library(quirc STATIC quirc/decode.c quirc/identify.c quirc/quirc.c quirc/version_db.c)
+    target_include_directories(quirc SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/quirc)
+    target_compile_options(quirc PRIVATE -w)
+endif()
+
 add_library(stb INTERFACE)
 target_include_directories(stb SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/stb)
 

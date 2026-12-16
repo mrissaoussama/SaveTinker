@@ -84,7 +84,14 @@ void restoreFocus(ImGuiID rowId) {
 }
 
 int horizontalInput(ImGuiID rowId, bool focused) {
-    if (focused) adjustableNow = rowId;
+    if (focused) {
+        adjustableNow = rowId;
+        // Left/Right change the value here; ImGui's own navigation would also try to move left or right, find nothing,
+        // and drop the focus. Taking the keys keeps them from it (ownership ends when the key is released).
+        for (const ImGuiKey key : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickLeft,
+                                   ImGuiKey_GamepadLStickRight, ImGuiKey_LeftArrow, ImGuiKey_RightArrow})
+            ImGui::SetKeyOwner(key, rowId);
+    }
     if (rowId != adjustableBefore && !focused) return 0;
     if (pressed(Button::Left, true)) return -1;
     if (pressed(Button::Right, true)) return 1;

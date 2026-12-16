@@ -131,7 +131,14 @@ bool drawReviewChanges(App& app, const st::Document& document, const std::functi
         const auto labels = document.appliedLabels();
         if (!labels.empty()) {
             ui::sectionTitle(tr("Edits"));
-            for (const auto& label : labels) ImGui::BulletText("%s", label.c_str());
+            // Repeated steps on one value (Left pressed five times) show once, with a count.
+            for (std::size_t i = 0; i < labels.size();) {
+                std::size_t same = 1;
+                while (i + same < labels.size() && labels[i + same] == labels[i]) ++same;
+                const std::string text = same == 1 ? labels[i] : labels[i] + "  " + ui::glyph("\xC3\x97", "x") + std::to_string(same);
+                ImGui::BulletText("%s", text.c_str());
+                i += same;
+            }
         }
         if (!app.settings().autoBackup) {
             ImGui::Spacing();

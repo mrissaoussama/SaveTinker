@@ -217,6 +217,8 @@ enum class FilePick { File, Folder, Either };
 std::unique_ptr<Screen> makeMainScreen();
 // Shares the SD card, editors and saves over FTP while it is open.
 std::unique_ptr<Screen> makeFtpScreen();
+// Reads a QR code with the camera and passes its text on.
+std::unique_ptr<Screen> makeQrScreen(std::string prompt, std::function<void(App&, std::string)> onFound);
 std::unique_ptr<Screen> makeFileBrowser(std::string title, FilePick pick, std::filesystem::path start,
                                         std::function<void(App&, const std::filesystem::path&)> onPick);
 std::filesystem::path defaultBrowseFolder();

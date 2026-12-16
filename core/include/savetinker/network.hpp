@@ -79,8 +79,12 @@ public:
 
     bool configured() const { return !repoSlug_.empty(); }
     std::expected<std::optional<ReleaseInfo>, std::string> check();
+    // `installer`, when set, gets the checked download and may install it (empty result: not handled, replace target).
+    using Installer = std::function<std::optional<std::expected<void, std::string>>(ByteView)>;
     std::expected<void, std::string> install(const ReleaseInfo& release, const std::filesystem::path& target,
-                                             const ProgressCallback& progress = {});
+                                             const ProgressCallback& progress = {}, const Installer& installer = {});
+    void setAssetName(std::string name) { assetName_ = std::move(name); }
+    const std::string& assetName() const { return assetName_; }
 
 private:
     HttpClient& client_;

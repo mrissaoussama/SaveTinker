@@ -26,6 +26,7 @@ set(APP_SOURCES
     screens_creator.cpp
     screens_hex.cpp
     screens_main.cpp
+    screens_qr.cpp
     screens_repos.cpp
     textures.cpp
     ui.cpp
@@ -45,7 +46,7 @@ if(NINTENDO_3DS)
     ctr_add_shader_library(imgui_shader shaders/imgui.v.pica)
     dkp_add_embedded_binary_library(imgui_shader_binary imgui_shader)
     dkp_add_embedded_binary_library(cacert_binary ${PROJECT_SOURCE_DIR}/third_party/cacert/cacert.pem)
-    add_executable(SaveTinker ${APP_SOURCES} main_3ds.cpp system_3ds.cpp imgui_impl_citro3d.cpp)
+    add_executable(SaveTinker ${APP_SOURCES} main_3ds.cpp system_3ds.cpp imgui_impl_citro3d.cpp qr_scanner_3ds.cpp)
     target_link_libraries(SaveTinker PRIVATE imgui_shader_binary cacert_binary citro3d ctru)
 else()
     find_package(PkgConfig REQUIRED)
@@ -82,6 +83,9 @@ else()
 endif()
 
 target_link_libraries(SaveTinker PRIVATE savetinker_platform savetinker_net imgui stb)
+if(NINTENDO_3DS)
+    target_link_libraries(SaveTinker PRIVATE quirc)
+endif()
 target_include_directories(SaveTinker PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(SaveTinker PRIVATE -Wall -Wextra)
 if(NINTENDO_SWITCH2)
@@ -99,12 +103,35 @@ if(SAVETINKER_DEFAULT_REPO)
 endif()
 
 if(NINTENDO_3DS)
+    set(CTR_RES ${CMAKE_CURRENT_SOURCE_DIR}/res/3ds)
     ctr_generate_smdh(SaveTinker.smdh
         NAME "SaveTinker"
         DESCRIPTION "Save editor"
         AUTHOR "${SAVETINKER_AUTHOR}"
+        ICON ${CTR_RES}/icon.png
     )
     ctr_create_3dsx(SaveTinker SMDH SaveTinker.smdh)
+
+    # SaveTinker.cia, when makerom and bannertool are on the PATH (or given with -DMAKEROM=, -DBANNERTOOL=).
+    find_program(MAKEROM makerom)
+    find_program(BANNERTOOL bannertool)
+    if(MAKEROM AND BANNERTOOL)
+        set(CIA_DIR ${CMAKE_CURRENT_BINARY_DIR}/cia)
+        add_custom_command(
+            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/SaveTinker.cia
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CIA_DIR}
+            COMMAND ${BANNERTOOL} makebanner -i ${CTR_RES}/banner.png -a ${CTR_RES}/banner.wav -o ${CIA_DIR}/banner.bnr
+            COMMAND ${BANNERTOOL} makesmdh -s SaveTinker -l "Save editor" -p "${SAVETINKER_AUTHOR}"
+                    -i ${CTR_RES}/icon.png -o ${CIA_DIR}/icon.icn
+            COMMAND ${MAKEROM} -f cia -o ${CMAKE_CURRENT_BINARY_DIR}/SaveTinker.cia -target t -exefslogo
+                    -elf $<TARGET_FILE:SaveTinker> -rsf ${CTR_RES}/SaveTinker.rsf
+                    -icon ${CIA_DIR}/icon.icn -banner ${CIA_DIR}/banner.bnr
+                    -major ${PROJECT_VERSION_MAJOR} -minor ${PROJECT_VERSION_MINOR} -micro ${PROJECT_VERSION_PATCH}
+                    -DAPP_TITLE=SaveTinker -DAPP_PRODUCT_CODE=CTR-H-STNK -DAPP_UNIQUE_ID=0xF5A7E
+            DEPENDS SaveTinker ${CTR_RES}/SaveTinker.rsf ${CTR_RES}/icon.png ${CTR_RES}/banner.png ${CTR_RES}/banner.wav
+            VERBATIM)
+        add_custom_target(SaveTinker_cia ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/SaveTinker.cia)
+    endif()
 elseif(NINTENDO_SWITCH)
     nx_generate_nacp(SaveTinker.nacp
         NAME "SaveTinker"

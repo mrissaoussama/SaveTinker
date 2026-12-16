@@ -265,7 +265,7 @@ std::expected<std::optional<ReleaseInfo>, std::string> AppUpdater::check() {
 }
 
 std::expected<void, std::string> AppUpdater::install(const ReleaseInfo& release, const fs::path& target,
-                                                     const ProgressCallback& progress) {
+                                                     const ProgressCallback& progress, const Installer& installer) {
     if (release.checksumUrl.empty())
         return std::unexpected("release " + release.version + " has no " + assetName_ + ".sha256, update not installed");
     auto checksum = download(client_, release.checksumUrl, 4096);
@@ -278,6 +278,8 @@ std::expected<void, std::string> AppUpdater::install(const ReleaseInfo& release,
     if (toHex(sha256(*body)) != expectedHash)
         return std::unexpected("checksum mismatch, update not installed");
 
+    if (installer)
+        if (auto handled = installer(ByteView(*body))) return *handled;
     if (!assetName_.ends_with(".zip")) return replaceFiles({{target, ByteView(*body)}});
 
     // A zip holds one top folder (SaveTinker/) with the program and the DLLs it loads.

@@ -1,0 +1,1 @@
+quirc from https://github.com/dlbeer/quirc (commit 92ebeb5), lib/ only.

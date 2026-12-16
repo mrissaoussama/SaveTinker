@@ -11,6 +11,7 @@ SaveTinker includes the following libraries. Their full license texts are in the
 | [Zstandard](https://github.com/facebook/zstd) | zstd | BSD-3-Clause | `third_party/zstd/LICENSE` |
 | [stb_image, stb_image_write](https://github.com/nothings/stb) | Pictures | Public domain or MIT | end of `third_party/stb/stb_image.h` |
 | [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) | QR codes | MIT | header of `third_party/qrcodegen/qrcodegen.hpp` |
+| [quirc](https://github.com/dlbeer/quirc) | Reading QR codes with the 3DS camera | ISC | `third_party/quirc/LICENSE` |
 | [doctest](https://github.com/doctest/doctest) | Tests only, not shipped | MIT | header of `third_party/doctest/doctest.h` |
 | [Mozilla CA certificates](https://curl.se/docs/caextract.html) | Trusted https roots on 3DS | MPL 2.0 | `third_party/cacert/cacert.pem` |
 

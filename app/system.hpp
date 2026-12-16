@@ -1,10 +1,12 @@
 #pragma once
 
+#include <expected>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
 
+#include "qr_scanner.hpp"
 #include "savetinker/platform.hpp"
 
 namespace app {
@@ -54,6 +56,13 @@ public:
     // Starts `titleId` so that, with R held, the homebrew menu opens in its place with full memory.
     virtual std::optional<std::string> relaunchWithFullMemory(const std::string&) { return "not needed on this console"; }
     virtual void requestRestart() {}
+    // A camera that reads QR codes, or none.
+    virtual std::unique_ptr<QrScanner> openQrScanner() { return nullptr; }
+    virtual bool hasCamera() const { return false; }
+    // The release file this copy updates from (a 3DS installed as a CIA takes the .cia).
+    virtual std::string updateAsset(const std::string& standard) const { return standard; }
+    // Installs a downloaded, checked update itself instead of replacing appPath(). Empty: not handled here.
+    virtual std::optional<std::expected<void, std::string>> installUpdate(st::ByteView) { return std::nullopt; }
     // The system's open dialog. Nothing means unavailable; an empty inner value means cancelled.
     virtual bool hasNativePicker() const { return false; }
     virtual std::optional<std::optional<std::filesystem::path>> pickPath(const std::string&, bool, const std::filesystem::path&) {

@@ -443,8 +443,23 @@ private:
     }
 
     static void addRepo(App& app) {
-        app.promptText({tr("Repository URL (repo.json)"), "https://", TextKind::Url, 512}, [](App& app, std::string url) {
-            while (!url.empty() && url.back() == ' ') url.pop_back();
+        if (app.system().hasCamera()) {
+            app.choose(tr("Add repository"), "",
+                       {{tr("Type the address"), [](App& app) { typeRepo(app); }},
+                        {tr("Scan a QR code"), [](App& app) {
+                             app.push(makeQrScreen(tr("Point the camera at the QR code of a repository (repo.json)."), addRepoUrl));
+                         }}});
+            return;
+        }
+        typeRepo(app);
+    }
+
+    static void typeRepo(App& app) {
+        app.promptText({tr("Repository URL (repo.json)"), "https://", TextKind::Url, 512}, addRepoUrl);
+    }
+
+    static void addRepoUrl(App& app, std::string url) {
+            while (!url.empty() && (url.back() == ' ' || url.back() == '\n' || url.back() == '\r')) url.pop_back();
             if (!st::isHttpsUrl(url)) {
                 app.toast(tr("URL must start with https://"), true);
                 return;
@@ -457,7 +472,6 @@ private:
             repos.push_back({url, true});
             app.saveSettings();
             app.refreshRepos(true);
-        });
     }
 
     static st::SaveLocation* findLocation(App& app, const std::string& path) {

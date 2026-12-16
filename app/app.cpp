@@ -87,6 +87,7 @@ App::App(System& system, bool consoleGlyphs)
       http_(std::make_unique<st::CurlHttpClient>("SaveTinker/" SAVETINKER_VERSION, system.caBundle())),
       repoManager_(*http_, platform_->dataRoot() / "cache" / "repos"),
       updater_(*http_, SAVETINKER_UPDATE_REPO, SAVETINKER_VERSION, kAppAsset) {
+    updater_.setAssetName(system_.updateAsset(kAppAsset));
     std::error_code ignored;
     std::filesystem::create_directories(editors_.libraryDir(), ignored);
     editors_.setCaching(true);
@@ -425,11 +426,13 @@ void App::checkAppUpdate(bool silent) {
                         release.notes.empty() ? tr("New version available.") : release.notes, tr("Install"),
                         [release](App& app) {
                             app.runTask(tr("Downloading update"), [&app, release](Progress& progress) -> std::function<void(App&)> {
-                                auto installed = app.updater().install(release, app.system().appPath(),
-                                                                       [&progress](std::uint64_t done, std::uint64_t total) {
-                                                                           progress.done = done;
-                                                                           progress.total = total;
-                                                                       });
+                                auto installed = app.updater().install(
+                                    release, app.system().appPath(),
+                                    [&progress](std::uint64_t done, std::uint64_t total) {
+                                        progress.done = done;
+                                        progress.total = total;
+                                    },
+                                    [&app](st::ByteView data) { return app.system().installUpdate(data); });
                                 return [installed](App& app) {
                                     if (!installed) {
                                         app.showMessage(tr("Update failed"), installed.error());

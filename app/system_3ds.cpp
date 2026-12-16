@@ -1,6 +1,7 @@
 #include <3ds.h>
 #include <algorithm>
 #include <cstdlib>
+#include <format>
 #include <filesystem>
 #include <fstream>
 #include <imgui.h>
@@ -13,9 +14,37 @@
 
 namespace app {
 
+std::unique_ptr<QrScanner> openCtrQrScanner(int priority);
+
 namespace {
 
 constexpr std::size_t kSocketBufferSize = 0x100000;
+
+// Installs a CIA from memory onto the SD card, as FBI does. Replacing the running title is allowed; the new copy
+// starts next time.
+std::expected<void, std::string> installCia(st::ByteView data) {
+    if (const Result rc = amInit(); R_FAILED(rc))
+        return std::unexpected(std::format("cannot open the title manager (0x{:08X})", static_cast<std::uint32_t>(rc)));
+    struct Close {
+        ~Close() { amExit(); }
+    } close;
+    Handle handle = 0;
+    if (const Result rc = AM_StartCiaInstall(MEDIATYPE_SD, &handle); R_FAILED(rc))
+        return std::unexpected(std::format("cannot start the install (0x{:08X})", static_cast<std::uint32_t>(rc)));
+    constexpr std::size_t kChunk = 0x20000;
+    for (std::size_t offset = 0; offset < data.size(); offset += kChunk) {
+        const auto size = static_cast<u32>(std::min(kChunk, data.size() - offset));
+        u32 written = 0;
+        const Result rc = FSFILE_Write(handle, &written, offset, data.data() + offset, size, 0);
+        if (R_FAILED(rc) || written != size) {
+            AM_CancelCIAInstall(handle);
+            return std::unexpected(std::format("the install failed while writing (0x{:08X})", static_cast<std::uint32_t>(rc)));
+        }
+    }
+    if (const Result rc = AM_FinishCiaInstall(handle); R_FAILED(rc))
+        return std::unexpected(std::format("the install did not finish (0x{:08X})", static_cast<std::uint32_t>(rc)));
+    return {};
+}
 
 class CtrSystem : public System {
 public:
@@ -114,6 +143,20 @@ public:
     }
 
     std::filesystem::path appPath() const override { return appPath_; }
+
+    std::unique_ptr<QrScanner> openQrScanner() override { return openCtrQrScanner(std::min<s32>(mainPriority_ + 1, 0x3F)); }
+    bool hasCamera() const override { return true; }
+
+    // Started from the home menu (installed CIA) rather than the homebrew launcher (.3dsx).
+    std::string updateAsset(const std::string& standard) const override {
+        return envIsHomebrew() ? standard : "SaveTinker.cia";
+    }
+
+    std::optional<std::expected<void, std::string>> installUpdate(st::ByteView data) override {
+        if (envIsHomebrew()) return std::nullopt;
+        return installCia(data);
+    }
+
     bool hasTouchKeyboard() const override { return true; }
     std::filesystem::path sdCardRoot() const override { return "sdmc:/"; }
     bool usesKeyboard() const override { return false; }

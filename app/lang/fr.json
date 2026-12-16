@@ -1,4 +1,11 @@
 {
+  "Scan QR code": "Scanner un code QR",
+  "Scan a QR code": "Scanner un code QR",
+  "Type the address": "Saisir l'adresse",
+  "Add repository": "Ajouter un dépôt",
+  "No camera on this console": "Pas de caméra sur cette console",
+  "Starting the camera...": "Démarrage de la caméra...",
+  "Point the camera at the QR code of a repository (repo.json).": "Pointez la caméra vers le code QR d'un dépôt (repo.json).",
   "Consoles": "Consoles",
   "Show all": "Tout afficher",
   "Done": "Terminé",
