@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - An editor that does not recognize the save asks before writing (hold to confirm).
 - After writing, written values no longer show as changed, and the next review lists only new edits.
