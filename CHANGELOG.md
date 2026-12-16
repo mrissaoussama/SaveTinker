@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
+- 3DS: SaveTinker.cia for the HOME Menu. Installed that way, updates download and install the CIA.
+  The 3DS QR code on the release installs the CIA with FBI (Remote Install > Scan QR Code).
+- 3DS: add a repository by scanning its QR code with the camera (Repositories > Add repository).
+- 3DS: app icon.
+- Left/Right on a number no longer drops the highlight, so the next press does not start from the top.
+- Repeated steps on one value show once in the change review, with a count.
 - 3DS: the title cache is read in one go at start-up. The log shows how long loading games took, by step.
 - Holding Y no longer opens a list of "(Untitled)" windows.
 - A field changed several times in a row is listed once in the changes.

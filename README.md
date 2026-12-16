@@ -34,7 +34,8 @@ through a game: hold R while the game starts.
 |---|---|---|
 | Switch | `SaveTinker.nro` | `/switch/SaveTinker/SaveTinker.nro` |
 | Switch 2 | `SaveTinker-switch2.nro` | `/switch/SaveTinker/SaveTinker.nro` |
-| 3DS | `SaveTinker.3dsx` | `/3ds/SaveTinker/SaveTinker.3dsx` |
+| 3DS | `SaveTinker.cia` | Install with FBI (or scan the 3DS QR code on the release page in FBI) |
+| 3DS (Homebrew Launcher) | `SaveTinker.3dsx` | `/3ds/SaveTinker/SaveTinker.3dsx` |
 | Windows | `SaveTinker-windows.zip` | Any folder; run `SaveTinker.exe` |
 
 ## Controls
