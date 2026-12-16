@@ -21,7 +21,7 @@ Editors: [savetinker-editors](https://github.com/mrissaoussama/savetinker-editor
 | Console | Needs |
 |---|---|
 | Switch | Atmosphère and the Homebrew Menu |
-| Switch 2 | A homebrew setup that runs ounce (libounce) `.nro` apps |
+| Switch 2 | [kaiHEN](https://github.com/ouncebrew/kaihen) with the Homebrew Menu (hbmenu); kaiHEN runs on firmware 23.0.1 and lower (December 2026) |
 | 3DS | Luma3DS and the Homebrew Launcher |
 | PC | Windows, or build from source |
 
@@ -44,14 +44,18 @@ through a game: hold R while the game starts.
 |---|---|
 | A | Open, edit, select |
 | B | Back |
-| X | Search, reload, refresh |
+| X | Search (hex editor: find next) |
 | Y | Menu, sort, field actions |
 | L / R | Tab or page |
 | ZL / ZR | Undo / redo |
-| + | Write changes, exit |
-| - | Log |
+| + | Write changes; exit on the main screen |
+| - | Reload or refresh on the main screen; log in the editor |
+| Left / Right | Change a number or choice |
 
-3DS: START is +, SELECT is -. PC keyboard: Enter, Esc, X, Y, Q/E, Ctrl+Z/Ctrl+Y, Ctrl+S, F1.
+3DS: START is +, SELECT is -. PC keyboard: Enter, Esc, X, Y, Q/E, Ctrl+Z/Ctrl+Y, Ctrl+S (write), F1 (-), Ctrl+Q (exit).
+
+Opening a game with one save and one editor goes straight into the editor; B goes back to the game.
+Delete, restore, reset and write-anyway buttons must be held.
 
 ## Data and backups
 
@@ -62,13 +66,16 @@ through a game: hold R while the game starts.
 | PC | `console/SaveTinker` in the working folder (`--console <folder>` to change) |
 
 Backups go to `<data folder>/backups`, editors to `<data folder>/editors`. To restore: open the game, pick the
-save, then **Backups**. Only automatic backups are pruned; manual and original backups are kept.
+save, then **Backups**. Manual backups can be named. Only automatic backups are pruned; manual and original
+backups are kept. **Settings > Back up all games** backs up every save at once. **Reset save** in a save's menu
+empties it (after a backup) so the game starts over.
 
 ## FTP
 
 **Settings > FTP server** picks what to share (SD card, editors, saves), the port (5000) and an optional password,
-then starts the server. It runs while that screen is open and shows the address to type in an FTP client
-(passive mode, any user name).
+then starts the server. It keeps running after you leave that screen (FTP shows in the header) and the screen
+shows the address to type in an FTP client (passive mode, any user name). On PC it only accepts this computer
+unless **Allow other devices** is on; without a password, anyone on the network can then change your saves.
 
 | Folder | Holds |
 |---|---|

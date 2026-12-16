@@ -29,8 +29,8 @@ bool pressed(Button button, bool repeat) {
     case Button::B: return keyPressed(ImGuiKey_GamepadFaceRight, false) || keyPressed(ImGuiKey_Escape, false) || keyPressed(ImGuiKey_Backspace, false);
     case Button::X: return keyPressed(ImGuiKey_GamepadFaceUp, false) || (!ctrl() && keyPressed(ImGuiKey_X, false));
     case Button::Y: return keyPressed(ImGuiKey_GamepadFaceLeft, false) || (!ctrl() && keyPressed(ImGuiKey_Y, false));
-    case Button::L: return keyPressed(ImGuiKey_GamepadL1, repeat) || keyPressed(ImGuiKey_Q, repeat);
-    case Button::R: return keyPressed(ImGuiKey_GamepadR1, repeat) || keyPressed(ImGuiKey_E, repeat);
+    case Button::L: return keyPressed(ImGuiKey_GamepadL1, repeat) || (!ctrl() && keyPressed(ImGuiKey_Q, repeat));
+    case Button::R: return keyPressed(ImGuiKey_GamepadR1, repeat) || (!ctrl() && keyPressed(ImGuiKey_E, repeat));
     case Button::ZL: return keyPressed(ImGuiKey_GamepadL2, repeat) || (ctrl() && keyPressed(ImGuiKey_Z, repeat));
     case Button::ZR: return keyPressed(ImGuiKey_GamepadR2, repeat) || (ctrl() && keyPressed(ImGuiKey_Y, repeat));
     case Button::Plus: return keyPressed(ImGuiKey_GamepadStart, false) || (ctrl() && keyPressed(ImGuiKey_S, false));
@@ -396,6 +396,18 @@ const char* dropMark() {
         return "\xE2\x80\xBA";
     }();
     return mark;
+}
+
+bool quitPressed() {
+    if (ImGui::GetIO().WantTextInput) return false;
+    return keyPressed(ImGuiKey_GamepadStart, false) || (ctrl() && keyPressed(ImGuiKey_Q, false));
+}
+
+std::string displayPath(std::string path) {
+#ifdef _WIN32
+    std::ranges::replace(path, '/', '\\');
+#endif
+    return path;
 }
 
 std::string stepper(const std::string& text) {

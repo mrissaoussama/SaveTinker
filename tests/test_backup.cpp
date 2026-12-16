@@ -172,3 +172,18 @@ TEST_CASE("a backup of an empty save is marked and restorable") {
     REQUIRE(manager.restore(manager.list("0100ABCD00000000").front(), mount).has_value());
     CHECK_FALSE(std::filesystem::exists(dir.path() / "save/new.bin"));
 }
+
+TEST_CASE("backups keep a name and can be renamed") {
+    Fixture f;
+    const auto record = f.manager.create(f.mount, f.save, "My Game", "manual", st::BackupKind::Manual, "Before boss");
+    REQUIRE(record.has_value());
+    auto listed = f.manager.list("0100ABCD00000000");
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].name == "Before boss");
+    REQUIRE(f.manager.rename(listed[0], "Chapter 3").has_value());
+    listed = f.manager.list("0100ABCD00000000");
+    CHECK(listed[0].name == "Chapter 3");
+    CHECK(f.manager.verify(listed[0]).has_value());
+    REQUIRE(f.manager.rename(listed[0], "").has_value());
+    CHECK(f.manager.list("0100ABCD00000000")[0].name.empty());
+}

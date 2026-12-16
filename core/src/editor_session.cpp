@@ -883,6 +883,15 @@ void EditorSession::track(const UiNode& node) {
     tracked_.push_back({node, where, std::move(before), ref});
 }
 
+void EditorSession::markSaved() {
+    lua_State* L = host_.state();
+    lua_rawgeti(L, LUA_REGISTRYINDEX, trackedTable_);
+    for (const auto& item : tracked_) luaL_unref(L, -1, item.bindingRef);
+    lua_pop(L, 1);
+    tracked_.clear();
+    changedIds_.clear();
+}
+
 void EditorSession::refreshChanged() {
     changedIds_.clear();
     if (tracked_.empty()) return;

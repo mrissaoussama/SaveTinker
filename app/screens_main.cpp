@@ -127,22 +127,15 @@ bool gameRow(App& app, const TitleEntry& title, std::size_t installedEditors, st
     const float right = start.x + ImGui::GetContentRegionAvail().x - pad;
     float textRight = right;
 
-    if (installedEditors) {
-        const float radius = ImGui::GetFontSize() * 0.3f;
-        const std::string count = installedEditors > 1 ? std::to_string(installedEditors) : "";
-        const float countWidth = count.empty() ? 0 : ImGui::CalcTextSize(count.c_str()).x + radius;
-        const ImVec2 centre(right - countWidth - radius, start.y + height * 0.5f);
-        draw->AddCircleFilled(centre, radius, ui::color::Success);
-        if (!count.empty())
-            draw->AddText(ImVec2(right - countWidth + radius, start.y + (height - ImGui::GetFontSize()) * 0.5f), ui::color::Success, count.c_str());
-        textRight = centre.x - radius - pad;
-    }
-    const std::string tag = !installedEditors && repoEditors ? trf("{} in repos", repoEditors) : "";
+    // Installed editors in green, editors only in the repositories in blue.
+    const std::string tag = installedEditors   ? (installedEditors == 1 ? tr("Editor") : trf("{} editors", installedEditors))
+                            : repoEditors      ? trf("{} in repos", repoEditors)
+                                               : "";
     if (!tag.empty()) {
         const float width = ImGui::CalcTextSize(tag.c_str()).x + pad * 0.8f;
         const float left = right - width;
         ImGui::SetCursorScreenPos(ImVec2(left, start.y + (height - ImGui::GetFontSize() * 1.2f) * 0.5f));
-        ui::badge(tag, ui::color::Accent);
+        ui::badge(tag, installedEditors ? ui::color::Success : ui::color::Accent);
         textRight = left - pad;
     }
 
@@ -164,15 +157,16 @@ public:
     std::string title() const override { return tr(kTabNames[static_cast<int>(tab_)]); }
 
     std::vector<Hint> hints(const App& app) const override {
+        // Same buttons on every list: X searches, - reloads.
         std::vector<Hint> hints = {{"A", tr("Open")}, {"L", tr("Tab")}, {"R", tr("Tab")}};
+        if (tab_ == Tab::Games || tab_ == Tab::Editors) hints.push_back({"X", tr("Search")});
         if (tab_ == Tab::Games) {
-            hints.push_back({"X", tr("Reload")});
             hints.push_back({"Y", trf("Sort: {}", trc(kGameSorts[gameSortIndex(app.settings().gameSort)].label))});
+            hints.push_back({"-", tr("Reload")});
         }
-        if (tab_ == Tab::Editors || tab_ == Tab::Repos) hints.push_back({"X", tr("Refresh")});
-        if (tab_ == Tab::Games || tab_ == Tab::Editors) hints.push_back({"-", tr("Search")});
+        if (tab_ == Tab::Editors || tab_ == Tab::Repos) hints.push_back({"-", tr("Refresh")});
         if (tab_ == Tab::Repos) hints.push_back({"Y", tr("Add")});
-        hints.push_back({"+", tr("Exit")});
+        hints.push_back({app.system().usesKeyboard() ? "Ctrl+Q" : "+", tr("Exit")});
         return hints;
     }
 
@@ -180,9 +174,9 @@ public:
         if (!app.modalOpen()) {
             if (ui::pressed(ui::Button::L)) switchTab(-1);
             if (ui::pressed(ui::Button::R)) switchTab(1);
-            if (ui::pressed(ui::Button::Plus)) app.quit();
-            if (ui::pressed(ui::Button::Minus) && tab_ == Tab::Games) openSearch(app, gameFilter_);
-            if (ui::pressed(ui::Button::Minus) && tab_ == Tab::Editors) openSearch(app, editorFilter_);
+            if (ui::quitPressed()) app.quit();
+            if (ui::pressed(ui::Button::X) && tab_ == Tab::Games) openSearch(app, gameFilter_);
+            if (ui::pressed(ui::Button::X) && tab_ == Tab::Editors) openSearch(app, editorFilter_);
         }
         drawTabs();
         ImGui::BeginChild("##tab", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
@@ -202,6 +196,8 @@ public:
 private:
     // Search, and a "Show" row that opens a list of switches, at the top of a list.
     void drawFilterRows(App& app, ListFilter& filter, const std::vector<FilterChoice>& choices, const std::string& searchHint) {
+        // The first entry of the list takes the focus, not these rows (X searches anyway).
+        ui::holdFocusRequests(true);
         if (ui::row("##search", tr("Search"), filter.query.empty() ? searchHint : "\"" + filter.query + "\"",
                     filter.query.empty() ? ui::color::TextDim : ui::color::Accent)
                 .activated)
@@ -212,6 +208,7 @@ private:
         if (ui::row("##show", tr("Show"), shown.empty() ? tr("All") : shown, shown.empty() ? ui::color::TextDim : ui::color::Accent)
                 .activated)
             ImGui::OpenPopup("##filter");
+        ui::holdFocusRequests(false);
         drawFilterPopup(filter, choices);
         ImGui::Spacing();
     }
@@ -285,7 +282,7 @@ private:
     }
 
     void drawGames(App& app) {
-        if (!app.modalOpen() && ui::pressed(ui::Button::X)) {
+        if (!app.modalOpen() && ui::pressed(ui::Button::Minus)) {
             // Start-up reuses the list of which games have saves; Reload checks them all again.
             app.platform().requestFullScan();
             app.reloadTitles();
@@ -341,16 +338,36 @@ private:
         if (rows.empty()) ui::dimText(tr("No games match."));
         sortGames(rows, app.settings().gameSort);
         for (const auto& row : rows)
-            if (gameRow(app, *row.title, row.installed, row.inRepos)) app.push(makeGameScreen(row.title->info.titleId));
+            if (gameRow(app, *row.title, row.installed, row.inRepos)) openGame(app, *row.title);
+    }
+
+    // One save and one editor made for the game: straight into the editor (B goes back to the game).
+    static void openGame(App& app, const TitleEntry& title) {
+        app.push(makeGameScreen(title.info.titleId));
+        if (title.saves.size() != 1) return;
+        const auto& info = title.info;
+        auto editors = app.editors().forGame(info.platform, info.titleId);
+        std::erase_if(editors, [&](const st::InstalledEditorInfo& editor) {
+            const auto* game = editor.manifest.findGame(info.platform, info.titleId);
+            return !game || game->generic() || (!info.displayVersion.empty() && !game->supportsVersion(info.displayVersion));
+        });
+        if (editors.size() == 1) app.push(makeEditorScreen(app, title.saves.front(), editors.front()));
     }
 
     void drawEditors(App& app) {
-        if (!app.modalOpen() && ui::pressed(ui::Button::X)) app.refreshRepos(true);
-        std::vector<st::BrokenEditor> broken;
-        const auto editors = app.editors().list(&broken);
-        const auto updates = app.catalog().findUpdates(app.editors().installedVersions());
+        if (!app.modalOpen() && ui::pressed(ui::Button::Minus)) app.refreshRepos(true);
+        // Reading the list copies every manifest: only when something changed.
+        if (editorsRevision_ != app.listRevision()) {
+            editorsBroken_.clear();
+            editors_ = app.editors().list(&editorsBroken_);
+            editorUpdates_ = app.catalog().findUpdates(app.editors().installedVersions());
+            editorsRevision_ = app.listRevision();
+        }
+        const auto& broken = editorsBroken_;
+        const auto& editors = editors_;
+        const auto& updates = editorUpdates_;
         if (editors.empty() && broken.empty()) {
-            ui::emptyState(tr("No editors installed"), trf("Editor folder: {}", st::pathToUtf8(app.editors().root())));
+            ui::emptyState(tr("No editors installed"), trf("Editor folder: {}", ui::displayPath(st::pathToUtf8(app.editors().root()))));
             return;
         }
         std::vector<FilterChoice> choices = {{"games", tr("Game editors"), kKindGroup}, {"generic", tr("Generic"), kKindGroup}};
@@ -401,7 +418,7 @@ private:
 
     void drawRepos(App& app) {
         if (!app.modalOpen()) {
-            if (ui::pressed(ui::Button::X)) app.refreshRepos(true);
+            if (ui::pressed(ui::Button::Minus)) app.refreshRepos(true);
             if (ui::pressed(ui::Button::Y)) addRepo(app);
         }
         if (ui::row("##add", tr("Add repository..."), "", ui::color::Accent).activated) addRepo(app);
@@ -422,10 +439,14 @@ private:
             const bool loaded = source != app.catalog().repos().end();
             const auto status = std::ranges::find(app.repoStatuses(), repo.url, &st::RepoStatus::url);
             std::string name = loaded && !source->index.name.empty() ? source->index.name : repo.url;
+            if (!loaded && name.starts_with("https://")) name.erase(0, 8);
             std::string value;
             ImU32 valueColor = ui::color::TextDim;
+            const bool refreshing = app.backgroundRunning("repos");
             if (!repo.enabled) value = tr("Disabled");
-            else if (status != app.repoStatuses().end() && !status->error.empty() && !loaded) {
+            else if (!loaded && refreshing) value = tr("Loading...");
+            // An error from the cache only means it was never downloaded; a failed download is unreachable.
+            else if (status != app.repoStatuses().end() && !status->error.empty() && !loaded && !status->fromCache) {
                 value = tr("Unreachable");
                 valueColor = ui::color::Danger;
             } else if (loaded) {
@@ -436,7 +457,7 @@ private:
                     valueColor = ui::color::Warning;
                 }
             } else {
-                value = tr("Not loaded");
+                value = trf("Not loaded, press {}", app.buttonGlyph("-"));
             }
             if (ui::row(repo.url.c_str(), name, value, valueColor).activated) app.push(makeRepoScreen(repo.url));
         }
@@ -602,6 +623,7 @@ private:
             }
             ui::toggleSwitch(ImVec2(start.x + width - ImGui::GetFontSize() * 0.6f, start.y), ui::rowHeight(), settings.hideSystemSaves);
         }
+        if (ui::row("##backupall", tr("Back up all games..."), "", ui::color::Accent).activated) confirmBackUpEverything(app);
         {
             const auto result = ui::row("##keep", tr("Backups kept per save"), ui::stepper(std::to_string(settings.backupsToKeep)));
             const int step = ui::horizontalInput(result.id, result.focused);
@@ -620,7 +642,7 @@ private:
             const bool defaults = settings.saveFolders.empty();
             const auto folders = defaults ? app.system().defaultSaveFolders() : settings.saveFolders;
             for (std::size_t i = 0; i < folders.size(); ++i) {
-                if (ui::row(("##folder" + std::to_string(i)).c_str(), folders[i], defaults ? tr("default") : tr("Remove"),
+                if (ui::row(("##folder" + std::to_string(i)).c_str(), ui::displayPath(folders[i]), defaults ? tr("default") : tr("Remove"),
                             defaults ? ui::color::TextDim : ui::color::Danger)
                         .activated &&
                     !defaults) {
@@ -652,7 +674,7 @@ private:
             const auto& locations = settings.saveLocations;
             for (std::size_t i = 0; i < locations.size(); ++i) {
                 const auto& location = locations[i];
-                if (ui::row(("##location" + std::to_string(i)).c_str(), location.name, location.path, ui::color::TextDim).activated) {
+                if (ui::row(("##location" + std::to_string(i)).c_str(), location.name, ui::displayPath(location.path), ui::color::TextDim).activated) {
                     editLocation(app, location);
                     break;
                 }
@@ -725,7 +747,7 @@ private:
 
         ui::sectionTitle(tr("About"));
         ui::row("##version", tr("Version"), SAVETINKER_VERSION);
-        ui::row("##data", tr("Data folder"), st::pathToUtf8(app.platform().dataRoot()));
+        ui::row("##data", tr("Data folder"), ui::displayPath(st::pathToUtf8(app.platform().dataRoot())));
         if (ui::row("##licenses", tr("Open source licenses")).activated)
             app.showMessage(tr("Open source licenses"),
                             "Lua 5.4 (MIT), Dear ImGui (MIT), nlohmann/json (MIT), miniz (MIT), Zstandard (BSD-3-Clause), "
@@ -734,6 +756,35 @@ private:
                             "Switch: libnx (ISC), Mesa (MIT).\n"
                             "Details: THIRD_PARTY_NOTICES.md");
         if (changed) app.saveSettings();
+    }
+
+    static void confirmBackUpEverything(App& app) {
+        std::vector<std::pair<st::SaveInfo, std::string>> saves;
+        for (const auto& title : app.titles())
+            for (const auto& save : title.saves) saves.emplace_back(save, title.info.name);
+        if (saves.empty()) return app.toast(tr("No saves found"), true);
+        app.confirm(tr("Back up all games?"), trf("{} saves in {} games.", saves.size(), app.titles().size()), tr("Back up"), [saves](App& app) {
+            app.runTask(tr("Backing up"), [&app, saves](Progress& progress) -> std::function<void(App&)> {
+                progress.items = true;
+                progress.total = saves.size();
+                std::string failures;
+                std::size_t done = 0;
+                for (const auto& [save, name] : saves) {
+                    auto mount = app.platform().mount(save);
+                    std::string error;
+                    if (!mount) error = mount.error();
+                    else if (auto record = app.backups().create(**mount, save, name, "manual", st::BackupKind::Manual); !record)
+                        error = record.error();
+                    if (error.empty()) ++done;
+                    else failures += (failures.empty() ? "" : "\n") + name + " (" + app.saveLabel(save) + "): " + error;
+                    ++progress.done;
+                }
+                return [failures, done](App& app) {
+                    if (failures.empty()) app.toast(done == 1 ? tr("Backed up 1 save") : trf("Backed up {} saves", done));
+                    else app.showMessage(trf("{} backed up, some failed", done), failures);
+                };
+            });
+        });
     }
 
     static std::vector<std::string> availableLanguages(App& app) {
@@ -762,6 +813,10 @@ private:
     std::vector<FilterChoice> gameChoices_;
     std::uint64_t gameRowsRevision_ = ~std::uint64_t{0};
     ListFilter editorFilter_;
+    std::vector<st::InstalledEditorInfo> editors_;
+    std::vector<st::BrokenEditor> editorsBroken_;
+    std::vector<st::EditorUpdate> editorUpdates_;
+    std::uint64_t editorsRevision_ = ~std::uint64_t{0};
     bool tabChanged_ = false;
     std::vector<std::string> languages_;
 };

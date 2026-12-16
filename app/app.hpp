@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <atomic>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -72,6 +73,7 @@ public:
     void quit() { running_ = false; }
 
     System& system() { return system_; }
+    const System& system() const { return system_; }
     st::Platform& platform() { return *platform_; }
     st::Settings& settings() { return settings_; }
     FtpService& ftp() { return *ftp_; }
@@ -100,9 +102,14 @@ public:
 
     void runTask(std::string label, std::function<std::function<void(App&)>(Progress&)> work);
     bool busy() const { return task_.has_value(); }
+    // Runs `work` on a worker without blocking the screen; the result runs on the main thread when done.
+    // Returns false when a job with the same `key` is still running.
+    bool runBackground(std::string key, std::string label, std::function<std::function<void(App&)>()> work);
+    bool backgroundRunning(const std::string& key) const;
 
     void promptText(TextRequest request, std::function<void(App&, std::string)> onDone);
-    // `destructive`: the confirm button is red and Cancel has the focus.
+    // Dialogs queue: one opened while another shows waits for it to close.
+    // `destructive`: the confirm button is red, must be held, and Cancel has the focus.
     void confirm(std::string title, std::string message, std::string confirmLabel, std::function<void(App&)> onConfirm,
                  bool destructive = false);
     void choose(std::string title, std::string message, std::vector<std::pair<std::string, std::function<void(App&)>>> choices);
@@ -158,6 +165,7 @@ private:
         bool opened = false;
         bool destructive = false;
         std::vector<std::pair<std::string, std::function<void(App&)>>> choices{};
+        float held = 0.0f;
     };
     struct Toast {
         std::string text;
@@ -197,11 +205,17 @@ private:
     std::vector<std::unique_ptr<Screen>> screens_;
     std::vector<std::unique_ptr<Screen>> retired_;
     std::optional<Task> task_;
+    struct Job {
+        std::string key;
+        std::string label;
+        std::future<std::function<void(App&)>> result;
+    };
+    std::vector<Job> jobs_;
     bool titleReloadPending_ = false;
     bool startupChecksPending_ = false;
     void startTitleReload();
     std::optional<Prompt> prompt_;
-    std::optional<Dialog> dialog_;
+    std::deque<Dialog> dialogs_;
     std::vector<Toast> toasts_;
     struct FooterTarget {
         ImVec2 min;
@@ -241,7 +255,10 @@ std::unique_ptr<Screen> makeInspectScreen(std::string title, st::EditorPackage p
 st::EditorTemplate& editorDraft(App& app, const std::string& titleId);
 void storeEditorDraft(App& app, const std::string& titleId);
 void discardEditorDraft(App& app, const std::string& titleId);
+// True when a draft was stored for the game (an unsaved one in memory does not count).
 bool hasEditorDraft(App& app, const std::string& titleId);
+// The draft if there is one, without making an empty one.
+const st::EditorTemplate* findEditorDraft(App& app, const std::string& titleId);
 std::unique_ptr<Screen> makeFieldScreen(const std::string& titleId, st::TemplateField field, st::Bytes content,
                                         std::optional<std::size_t> index = std::nullopt);
 std::unique_ptr<Screen> makeDraftScreen(const std::string& titleId);

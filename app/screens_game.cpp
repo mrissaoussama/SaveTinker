@@ -19,7 +19,11 @@ public:
     std::string title() const override { return name_; }
 
     std::vector<Hint> hints(const App&) const override {
-        return {{"A", tr("Select")}, {"Y", tr("Back up all")}, {"B", tr("Back")}};
+        std::vector<Hint> hints = {{"A", tr("Select")}};
+        if (!focusedEditor_.empty()) hints.push_back({"X", tr("Details")});
+        hints.push_back({"Y", tr("Back up all")});
+        hints.push_back({"B", tr("Back")});
+        return hints;
     }
 
     void draw(App& app) override {
@@ -29,6 +33,7 @@ public:
             return;
         }
         name_ = entry->info.name;
+        focusedEditor_.clear();
         if (!app.modalOpen() && ui::pressed(ui::Button::Y)) confirmBackUpAll(app, *entry);
 
         drawInfo(app, *entry);
@@ -61,11 +66,13 @@ public:
             }
             const auto* game = editor.manifest.findGame(entry->info.platform, titleId_);
             const bool supported = !game || entry->info.displayVersion.empty() || game->supportsVersion(entry->info.displayVersion);
-            if (ui::row(("ed-" + editor.manifest.id).c_str(), editor.manifest.name,
-                        supported ? "v" + editor.manifest.version : trf("Not tested with v{}", entry->info.displayVersion),
-                        supported ? ui::color::TextDim : ui::color::Warning)
-                    .activated)
-                app.push(makeEditorDetailScreen(editor.manifest.id));
+            const auto result = ui::row(("ed-" + editor.manifest.id).c_str(), editor.manifest.name,
+                                        supported ? "v" + editor.manifest.version : trf("Not tested with v{}", entry->info.displayVersion),
+                                        supported ? ui::color::TextDim : ui::color::Warning);
+            if (result.focused) focusedEditor_ = editor.manifest.id;
+            // A opens the editor, as in the save menu; X shows its details.
+            if (result.activated) chooseSaveFor(app, *entry, editor);
+            if (result.focused && !app.modalOpen() && ui::pressed(ui::Button::X)) app.push(makeEditorDetailScreen(editor.manifest.id));
         }
         if (ui::row("##creator", tr("Create an editor"), hasEditorDraft(app, titleId_)
                         ? trf("draft, {} fields", editorDraft(app, titleId_).fields.size()) : "").activated)
@@ -82,7 +89,7 @@ public:
                 if (ui::row(id.c_str(), match.editor->name + "  v" + match.editor->version, value).activated)
                     app.push(makeRepoEditorScreen(match.repo->url, match.editor->id));
             }
-        } else if (ui::row("##search", tr("Search repositories again"), "", ui::color::Accent).activated) {
+        } else if (ui::row("##search", tr("Refresh repositories"), "", ui::color::Accent).activated) {
             app.refreshRepos(true);
         }
     }
@@ -115,18 +122,7 @@ private:
         for (const auto& editor : editors) {
             if (ui::row(("open-" + editor.manifest.id).c_str(), editor.manifest.name).activated) {
                 ImGui::CloseCurrentPopup();
-                const auto* game = editor.manifest.findGame(entry.info.platform, titleId_);
-                const auto& version = entry.info.displayVersion;
-                if (game && !version.empty() && !game->supportsVersion(version)) {
-                    std::string supported;
-                    for (const auto& pattern : game->versions) supported += (supported.empty() ? "" : ", ") + pattern;
-                    app.confirm(tr("Untested game version"),
-                                trf("{} supports version {}; this game is {}.",
-                                    editor.manifest.name, supported, version),
-                                tr("Open anyway"), [save = selected_, editor](App& app) { app.push(makeEditorScreen(app, save, editor)); });
-                } else {
-                    app.push(makeEditorScreen(app, selected_, editor));
-                }
+                openEditor(app, entry, selected_, editor);
             }
         }
         if (ui::row("##hex", tr("Hex editor")).activated) {
@@ -135,22 +131,84 @@ private:
         }
         if (ui::row("##backup", tr("Back up now")).activated) {
             ImGui::CloseCurrentPopup();
-            backUp(app, selected_, entry.info.name);
+            // A name is optional; an empty one keeps the time as the label.
+            app.promptText({tr("Backup name (optional)"), "", TextKind::Text, 64},
+                           [save = selected_, name = entry.info.name](App& app, std::string label) { backUp(app, save, name, label); });
         }
         const auto count = app.backups().list(titleId_, selected_.slotName()).size();
         if (ui::row("##backups", tr("Backups"), std::to_string(count)).activated) {
             ImGui::CloseCurrentPopup();
             app.push(makeBackupsScreen(selected_));
         }
+        if (ui::row("##reset", tr("Reset save..."), "", ui::color::Danger).activated) {
+            ImGui::CloseCurrentPopup();
+            confirmReset(app, selected_, entry.info.name);
+        }
         if (ui::pressed(ui::Button::B)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
-    static void backUp(App& app, const st::SaveInfo& save, const std::string& name) {
-        app.runTask(tr("Backing up"), [&app, save, name](Progress&) -> std::function<void(App&)> {
+    static void openEditor(App& app, const TitleEntry& entry, const st::SaveInfo& save, const st::InstalledEditorInfo& editor) {
+        const auto* game = editor.manifest.findGame(entry.info.platform, entry.info.titleId);
+        const auto& version = entry.info.displayVersion;
+        if (game && !version.empty() && !game->supportsVersion(version)) {
+            std::string supported;
+            for (const auto& pattern : game->versions) supported += (supported.empty() ? "" : ", ") + pattern;
+            app.confirm(tr("Untested game version"), trf("{} supports version {}; this game is {}.", editor.manifest.name, supported, version),
+                        tr("Open anyway"), [save, editor](App& app) { app.push(makeEditorScreen(app, save, editor)); });
+            return;
+        }
+        app.push(makeEditorScreen(app, save, editor));
+    }
+
+    void chooseSaveFor(App& app, const TitleEntry& entry, const st::InstalledEditorInfo& editor) {
+        if (entry.saves.size() == 1) return openEditor(app, entry, entry.saves.front(), editor);
+        std::vector<std::pair<std::string, std::function<void(App&)>>> choices;
+        for (const auto& save : entry.saves) {
+            choices.emplace_back(app.saveLabel(save), [titleId = titleId_, save, editor](App& app) {
+                if (const auto* found = app.findTitle(titleId)) openEditor(app, *found, save, editor);
+            });
+        }
+        app.choose(editor.manifest.name, tr("Which save?"), std::move(choices));
+    }
+
+    // Empties the save, so the game starts it again from scratch. A backup is taken first.
+    static void confirmReset(App& app, const st::SaveInfo& save, const std::string& name) {
+        app.confirm(tr("Reset this save?"),
+                    trf("Deletes every file in {}; the game starts over. A backup is made first.", app.saveLabel(save)), tr("Reset"),
+                    [save, name](App& app) {
+                        app.runTask(tr("Resetting"), [&app, save, name](Progress&) -> std::function<void(App&)> {
+                            auto mount = app.platform().mount(save);
+                            if (!mount) return [error = mount.error()](App& app) { app.showMessage(tr("Cannot open the save"), error); };
+                            if ((*mount)->singleFile())
+                                return [](App& app) { app.showMessage(tr("Cannot reset"), tr("This save is one file and cannot be emptied.")); };
+                            auto record = app.backups().create(**mount, save, name, "before reset", st::BackupKind::Restore);
+                            if (!record)
+                                return [error = record.error()](App& app) { app.showMessage(tr("Reset cancelled"), error); };
+                            try {
+                                for (const auto& file : (*mount)->listFiles()) (*mount)->remove(file.path);
+                                (*mount)->commit();
+                            } catch (const std::exception& error) {
+                                return [message = std::string(error.what())](App& app) {
+                                    app.showMessage(tr("Reset failed"), message + "\n" + tr("Restore the backup taken before the reset."));
+                                };
+                            }
+                            mount->reset();
+                            return [save](App& app) {
+                                app.platform().afterRestore(save);
+                                app.reloadTitles();
+                                app.toast(tr("Save reset"));
+                            };
+                        });
+                    },
+                    true);
+    }
+
+    static void backUp(App& app, const st::SaveInfo& save, const std::string& name, const std::string& label = {}) {
+        app.runTask(tr("Backing up"), [&app, save, name, label](Progress&) -> std::function<void(App&)> {
             auto mount = app.platform().mount(save);
             if (!mount) return [error = mount.error()](App& app) { app.showMessage(tr("Cannot open the save"), error); };
-            auto record = app.backups().create(**mount, save, name, "manual", st::BackupKind::Manual);
+            auto record = app.backups().create(**mount, save, name, "manual", st::BackupKind::Manual, label);
             if (!record) return [error = record.error()](App& app) { app.showMessage(tr("Backup failed"), error); };
             return [size = record->totalSize()](App& app) { app.toast(trf("Backed up {}", ui::formatSize(size))); };
         });
@@ -189,6 +247,7 @@ private:
     std::string titleId_;
     std::string name_ = tr("Game");
     st::SaveInfo selected_;
+    std::string focusedEditor_;
 };
 
 class BackupsScreen : public Screen {
@@ -201,29 +260,33 @@ public:
     void draw(App& app) override {
         const auto records = app.backups().list(save_.titleId, save_.slotName());
         ui::dimText(app.saveLabel(save_) + "  \xC2\xB7  " + save_.titleId);
-        if (ui::row("##import", tr("Import from a folder..."), "", ui::color::Accent).activated) importSave(app);
-        if (records.empty()) {
-            ui::emptyState(tr("No backups yet"));
-            return;
-        }
+        if (records.empty()) ui::dimText(tr("No backups yet"));
         for (const auto& record : records) {
-            const std::string label = record.createdAt + "   " + backupReasonLabel(record);
-            if (ui::row(st::pathToUtf8(record.directory).c_str(), label, ui::formatSize(record.totalSize())).activated) {
+            if (ui::row(st::pathToUtf8(record.directory).c_str(), backupLabel(record), ui::formatSize(record.totalSize())).activated) {
                 selected_ = record;
                 ImGui::OpenPopup("##backupactions");
             }
         }
+        // Below the list, so the newest backup has the focus first.
+        ImGui::Spacing();
+        if (ui::row("##import", tr("Import from a folder..."), "", ui::color::Accent).activated) importSave(app);
         ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 22, 0));
         ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x * 0.8f, ImGui::GetIO().DisplaySize.y * 0.8f));
         if (ImGui::BeginPopup("##backupactions")) {
-            ui::sectionTitle(selected_.createdAt);
+            ui::sectionTitle(backupLabel(selected_));
             if (ui::row("##restore", tr("Restore this backup")).activated) {
                 ImGui::CloseCurrentPopup();
                 auto record = selected_;
                 auto save = save_;
-                app.confirm(tr("Restore backup?"), trf("Replace the save with the backup from {}?", record.createdAt),
+                app.confirm(tr("Restore backup?"), trf("Replace the save with the backup from {}?", localTime(record.createdAt)),
                             tr("Restore"), [record, save](App& app) { restore(app, record, save); }, true);
+            }
+            if (ui::row("##rename", tr("Rename"), selected_.name).activated) {
+                ImGui::CloseCurrentPopup();
+                app.promptText({tr("Backup name"), selected_.name, TextKind::Text, 64}, [record = selected_](App& app, std::string name) {
+                    if (auto renamed = app.backups().rename(record, name); !renamed) app.showMessage(tr("Rename failed"), renamed.error());
+                });
             }
             if (ui::row("##export", tr("Export to a folder...")).activated) {
                 ImGui::CloseCurrentPopup();

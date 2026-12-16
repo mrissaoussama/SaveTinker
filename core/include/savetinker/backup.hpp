@@ -31,6 +31,8 @@ struct BackupRecord {
     std::string slot;
     std::string createdAt;
     std::string reason;
+    // Given by the user; empty for most backups.
+    std::string name;
     BackupKind kind = BackupKind::Auto;
     // Creation order within the slot; 0 for records written before it existed.
     std::uint64_t sequence = 0;
@@ -51,7 +53,10 @@ public:
     // The backup is read back and checked before this returns. A reason of "manual" with the default kind
     // is stored as Manual.
     std::expected<BackupRecord, std::string> create(SaveMount& mount, const SaveInfo& save, const std::string& titleName,
-                                                    const std::string& reason, BackupKind kind = BackupKind::Auto);
+                                                    const std::string& reason, BackupKind kind = BackupKind::Auto,
+                                                    const std::string& name = {});
+    // Sets or clears the record's name.
+    std::expected<void, std::string> rename(const BackupRecord& record, const std::string& name) const;
     // Newest first. Records of one slot are ordered by creation, not by the clock.
     std::vector<BackupRecord> list(const std::string& titleId, const std::string& slot = {}) const;
     std::expected<void, std::string> verify(const BackupRecord& record) const;

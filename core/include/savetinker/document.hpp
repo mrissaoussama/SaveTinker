@@ -87,11 +87,14 @@ public:
     std::optional<std::string> undoLabel() const;
     std::optional<std::string> redoLabel() const;
     const std::vector<Transaction>& history() const { return history_; }
+    // Edits applied since loading or the last markSaved().
     std::vector<std::string> appliedLabels() const;
 
     bool isDirty() const;
+    // After a write: the current content becomes the loaded content (originals, changes and labels restart here).
     void markSaved();
 
+    // Differences from the content as loaded or last saved.
     std::vector<ChangedRange> changesSinceLoad() const;
 
     int addListener(ChangeListener listener);
@@ -112,6 +115,7 @@ private:
     std::vector<Transaction> history_;
     std::size_t cursor_ = 0;
     std::optional<std::size_t> savedCursor_ = 0;
+    std::size_t labelStart_ = 0;
     std::optional<Transaction> open_;
     int depth_ = 0;
     std::size_t historyLimit_;

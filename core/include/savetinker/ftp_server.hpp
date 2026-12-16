@@ -91,6 +91,8 @@ struct ServerOptions {
     // Empty: any user name and password are accepted.
     std::string password;
     int maxClients = 8;
+    // Only this machine can connect (127.0.0.1): the PC default, where the LAN is not just the user's.
+    bool localOnly = false;
     // With one volume it is the root; with more each is a folder at the root.
     std::vector<std::pair<std::string, std::shared_ptr<Volume>>> volumes;
 };

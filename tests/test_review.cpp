@@ -370,3 +370,20 @@ TEST_CASE("Switch 2 titles are published as Switch") {
     CHECK(st::gameTargetPlatform("switch2") == "switch");
     CHECK(st::gameTargetPlatform("3ds") == "3ds");
 }
+
+TEST_CASE("after a write, written fields no longer show as changed") {
+    Session s(kFields);
+    REQUIRE(s.session->setValue(s.node("Gold"), UiValue{std::int64_t{11}}).has_value());
+    REQUIRE(s.session->rebuild().has_value());
+    CHECK(s.session->changed(s.node("Gold")));
+    s.document.markSaved();
+    s.session->markSaved();
+    REQUIRE(s.session->rebuild().has_value());
+    CHECK_FALSE(s.session->changed(s.node("Gold")));
+    CHECK(s.session->fieldChanges().empty());
+    REQUIRE(s.session->setValue(s.node("Gold"), UiValue{std::int64_t{12}}).has_value());
+    const auto changes = s.session->fieldChanges();
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].before == "11");
+    CHECK(changes[0].after == "12");
+}

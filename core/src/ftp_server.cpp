@@ -30,6 +30,10 @@
 #include <unistd.h>
 #endif
 
+#ifndef INADDR_LOOPBACK
+#define INADDR_LOOPBACK 0x7F000001u
+#endif
+
 namespace st::ftp {
 
 namespace fs = std::filesystem;
@@ -973,7 +977,7 @@ private:
             const auto port = static_cast<std::uint16_t>(kPassiveFirst + next.fetch_add(1) % kPassiveCount);
             if (port == server_.port) continue;
             passive_ = listenOn(address, port, 1);
-            if (!passive_) passive_ = listenOn(INADDR_ANY, port, 1);
+            if (!passive_ && !server_.options.localOnly) passive_ = listenOn(INADDR_ANY, port, 1);
             if (passive_) {
                 sockaddr_in data{};
                 data.sin_family = AF_INET;
@@ -1161,7 +1165,7 @@ std::expected<void, std::string> Server::start(ServerOptions options) {
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return std::unexpected("network unavailable");
     impl_->winsock = true;
 #endif
-    impl_->listener = listenOn(htonl(INADDR_ANY), options.port, 8);
+    impl_->listener = listenOn(htonl(options.localOnly ? INADDR_LOOPBACK : INADDR_ANY), options.port, 8);
     if (!impl_->listener) {
         stop();
         return std::unexpected(std::format("cannot listen on port {}; is it in use?", options.port));

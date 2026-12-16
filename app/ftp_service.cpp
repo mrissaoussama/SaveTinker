@@ -27,6 +27,9 @@ bool FtpService::start(App& app) {
     options.port = static_cast<std::uint16_t>(settings.ftpPort);
     options.password = settings.ftpPassword;
     options.maxClients = kMaxClients;
+#if !defined(__SWITCH__) && !defined(__3DS__)
+    options.localOnly = !settings.ftpLan;
+#endif
     std::vector<std::string> names;
     const auto sd = app.system().sdCardRoot();
     if (settings.ftpShareSd && !sd.empty()) {
@@ -60,7 +63,7 @@ bool FtpService::start(App& app) {
     error_.clear();
     shared_.clear();
     for (const auto& name : names) shared_ += (shared_.empty() ? "" : ", ") + name;
-    address_ = st::ftp::localAddress();
+    address_ = options.localOnly ? "127.0.0.1" : st::ftp::localAddress();
     seenChanges_ = 0;
     app.log("ftp", std::format("started on {}:{}", address_, server_.port()));
     return true;

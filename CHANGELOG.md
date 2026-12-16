@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- An editor that does not recognize the save asks before writing (hold to confirm).
+- After writing, written values no longer show as changed, and the next review lists only new edits.
+- Write is not offered when nothing differs from the save on disk.
+- Repository refresh and the update check run in the background; the header shows them. The game list stays usable.
+- Dialogs queue instead of replacing each other.
+- Updates: Skip this version.
+- The hex editor no longer creates an empty editor draft, and fits small screens (8 bytes a row, fewer columns).
+- 3DS: lower Lua memory and instruction limits (Old 3DS: 16 MB, New 3DS: 32 MB).
+- Saves are read back after writing; a difference is reported.
+- Focus starts on the first game or editor, not on Search.
+- Buttons: X searches on every list, - reloads or refreshes. PC: Ctrl+Q exits (Ctrl+S only writes).
+- Game list: "Editor" badge instead of a green dot. Field actions show the Y button. Left/Right shows in the footer.
+- Game screen: an editor row opens the editor (X: details). One save and one editor: the game opens straight in it.
+- Backups: local time, optional names, rename; Import is below the list. Reset save. Back up all games.
+- Delete, restore, reset and similar buttons must be held.
+- Review: Values first, bytes and steps behind Show details; sized to its content.
+- Repositories never downloaded show "Not loaded" instead of "Unreachable".
+- Errors from the core are translated.
+- PC: the FTP server accepts only this computer unless Allow other devices is on; a warning shows without a password.
+
 ## 0.4.0
 
 - 3DS: SaveTinker.cia for the HOME Menu. Installed that way, updates download and install the CIA.

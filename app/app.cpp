@@ -342,6 +342,25 @@ void App::runTask(std::string label, std::function<std::function<void(App&)>(Pro
     task_ = Task{std::move(label), std::move(progress), std::move(future)};
 }
 
+bool App::runBackground(std::string key, std::string label, std::function<std::function<void(App&)>()> work) {
+    if (backgroundRunning(key)) return false;
+    auto future = std::async(std::launch::async, [this, work = std::move(work)]() -> std::function<void(App&)> {
+        system_.enterWorkerThread();
+        try {
+            return work();
+        } catch (const std::exception& error) {
+            std::string message = error.what();
+            return [message](App& app) { app.log("job", message); };
+        }
+    });
+    jobs_.push_back({std::move(key), std::move(label), std::move(future)});
+    return true;
+}
+
+bool App::backgroundRunning(const std::string& key) const {
+    return std::ranges::any_of(jobs_, [&](const Job& job) { return job.key == key; });
+}
+
 void App::promptText(TextRequest request, std::function<void(App&, std::string)> onDone) {
     if (auto native = system_.nativeTextInput(request)) {
         if (*native) onDone(*this, **native);
@@ -352,31 +371,32 @@ void App::promptText(TextRequest request, std::function<void(App&, std::string)>
 
 void App::confirm(std::string title, std::string message, std::string confirmLabel, std::function<void(App&)> onConfirm,
                   bool destructive) {
-    dialog_ = Dialog{std::move(title), std::move(message), std::move(confirmLabel), std::move(onConfirm)};
-    dialog_->destructive = destructive;
+    auto& dialog = dialogs_.emplace_back(Dialog{std::move(title), std::move(message), std::move(confirmLabel), std::move(onConfirm)});
+    dialog.destructive = destructive;
 }
 
 void App::choose(std::string title, std::string message, std::vector<std::pair<std::string, std::function<void(App&)>>> choices) {
-    dialog_ = Dialog{std::move(title), std::move(message), {}, {}};
-    dialog_->choices = std::move(choices);
+    dialogs_.emplace_back(Dialog{std::move(title), std::move(message), {}, {}}).choices = std::move(choices);
 }
 
 void App::showMessage(std::string title, std::string message) {
-    dialog_ = Dialog{std::move(title), std::move(message), {}, {}};
+    // Messages often carry an error from the core, in English.
+    dialogs_.emplace_back(Dialog{std::move(title), trError(message), {}, {}});
 }
 
 void App::toast(std::string text, bool error) {
-    toasts_.push_back({std::move(text), error, now() + (error ? 5.0 : 3.0)});
+    toasts_.push_back({error ? trError(text) : std::move(text), error, now() + (error ? 5.0 : 3.0)});
 }
 
 bool App::modalOpen() const {
-    return task_ || prompt_ || dialog_ || popupWasOpen_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    return task_ || prompt_ || !dialogs_.empty() || popupWasOpen_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 }
 
 void App::refreshRepos(bool notify) {
     auto repos = settings_.repos;
     const auto queued = std::chrono::steady_clock::now();
-    runTask(tr("Refreshing repositories"), [this, repos, notify, queued](Progress&) -> std::function<void(App&)> {
+    // In the background: on 3DS a refresh can take minutes, and the game list stays usable meanwhile.
+    const bool started = runBackground("repos", tr("Refreshing repositories"), [this, repos, notify, queued]() -> std::function<void(App&)> {
         const auto started = std::chrono::steady_clock::now();
         st::RepoCatalog fresh;
         auto statuses = repoManager_.refresh(repos, fresh);
@@ -400,16 +420,17 @@ void App::refreshRepos(bool notify) {
             else app.toast(tr("Repositories updated"));
         };
     });
+    if (notify) toast(started ? tr("Refreshing repositories...") : tr("Already refreshing"));
 }
 
 void App::checkAppUpdate(bool silent) {
-    runTask(tr("Checking for updates"), [this, silent](Progress&) -> std::function<void(App&)> {
+    const bool started = runBackground("update", tr("Checking for updates"), [this, silent]() -> std::function<void(App&)> {
         decltype(updater_.check()) result;
         try {
             result = updater_.check();
-        } catch (const std::exception&) {
+        } catch (const std::exception& error) {
             if (silent) return nullptr;  // a start-up check stays quiet
-            throw;
+            return [message = std::string(error.what())](App& app) { app.showMessage(tr("Update check failed"), message); };
         }
         return [result = std::move(result), silent](App& app) {
             if (!result) {
@@ -422,29 +443,35 @@ void App::checkAppUpdate(bool silent) {
             }
             const auto release = **result;
             if (silent && release.version == app.settings().skippedVersion) return;
-            app.confirm(trf("Update available: {}", release.version),
-                        release.notes.empty() ? tr("New version available.") : release.notes, tr("Install"),
-                        [release](App& app) {
-                            app.runTask(tr("Downloading update"), [&app, release](Progress& progress) -> std::function<void(App&)> {
-                                auto installed = app.updater().install(
-                                    release, app.system().appPath(),
-                                    [&progress](std::uint64_t done, std::uint64_t total) {
-                                        progress.done = done;
-                                        progress.total = total;
-                                    },
-                                    [&app](st::ByteView data) { return app.system().installUpdate(data); });
-                                return [installed](App& app) {
-                                    if (!installed) {
-                                        app.showMessage(tr("Update failed"), installed.error());
-                                        return;
-                                    }
-                                    app.system().requestRestart();
-                                    app.showMessage(tr("Update installed"), tr("Restart SaveTinker to finish."));
-                                };
-                            });
-                        });
+            auto install = [release](App& app) {
+                app.runTask(tr("Downloading update"), [&app, release](Progress& progress) -> std::function<void(App&)> {
+                    auto installed = app.updater().install(
+                        release, app.system().appPath(),
+                        [&progress](std::uint64_t done, std::uint64_t total) {
+                            progress.done = done;
+                            progress.total = total;
+                        },
+                        [&app](st::ByteView data) { return app.system().installUpdate(data); });
+                    return [installed](App& app) {
+                        if (!installed) {
+                            app.showMessage(tr("Update failed"), installed.error());
+                            return;
+                        }
+                        app.system().requestRestart();
+                        app.showMessage(tr("Update installed"), tr("Restart SaveTinker to finish."));
+                    };
+                });
+            };
+            auto skip = [version = release.version](App& app) {
+                app.settings().skippedVersion = version;
+                app.saveSettings();
+                app.toast(trf("Version {} skipped", version));
+            };
+            app.choose(trf("Update available: {}", release.version), release.notes.empty() ? tr("New version available.") : release.notes,
+                       {{tr("Install"), std::move(install)}, {tr("Skip this version"), std::move(skip)}});
         };
     });
+    if (!silent && !started) toast(tr("Already checking for updates"));
 }
 
 std::string App::buttonGlyph(const std::string& button) const {
@@ -456,8 +483,10 @@ std::string App::buttonGlyph(const std::string& button) const {
             {"+", "\xEE\x83\xAF"}, {"-", "\xEE\x83\xB0"},
         };
         if (auto found = glyphs.find(button); found != glyphs.end()) return found->second;
+        if (button == "<>") return ui::glyph("\xE2\x97\x80\xE2\x96\xB6", "<>");
         return button;
     }
+    if (button == "<>") return ui::glyph("\xE2\x86\x90\xE2\x86\x92", "<>");
     if (!system_.usesKeyboard()) {
         static const std::map<std::string, std::string> names = {{"+", "START"}, {"-", "SELECT"}, {"RS", "C-Stick"}};
         if (auto found = names.find(button); found != names.end()) return found->second;
@@ -503,6 +532,11 @@ void App::applyStyle() {
     colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.6f);
     colors[ImGuiCol_Tab] = ImGui::ColorConvertU32ToFloat4(ui::color::Panel);
     colors[ImGuiCol_TabSelected] = ImGui::ColorConvertU32ToFloat4(ui::color::AccentDim);
+    // Title bars of modal windows (review changes), which ImGui draws blue by default.
+    colors[ImGuiCol_TitleBg] = ImGui::ColorConvertU32ToFloat4(ui::color::Panel);
+    colors[ImGuiCol_TitleBgActive] = ImGui::ColorConvertU32ToFloat4(ui::color::PanelHover);
+    colors[ImGuiCol_TitleBgCollapsed] = ImGui::ColorConvertU32ToFloat4(ui::color::Panel);
+    colors[ImGuiCol_Border] = ImVec4(0.24f, 0.26f, 0.31f, 1.0f);
 
     style.ScaleAllSizes(scale_);
     style.FontSizeBase = 22.0f * scale_;
@@ -536,7 +570,16 @@ void App::frame() {
         task_.reset();
         if (finish) finish(*this);
     }
-    if (task_) system_.whileTaskRuns();
+    for (auto it = jobs_.begin(); it != jobs_.end();) {
+        if (it->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            ++it;
+            continue;
+        }
+        auto finish = it->result.get();
+        it = jobs_.erase(it);
+        if (finish) finish(*this);
+    }
+    if (task_ || !jobs_.empty()) system_.whileTaskRuns();
     if (!task_ && titleReloadPending_) startTitleReload();
     // After the first game list, which the saves folder needs.
     if (!task_ && ftpStartPending_) {
@@ -547,7 +590,7 @@ void App::frame() {
     if (!task_ && startupChecksPending_) {
         startupChecksPending_ = false;
         if (repoManager_.cacheStale(settings_.repos, std::chrono::hours(24))) refreshRepos(false);
-        else if (updater_.configured()) checkAppUpdate(true);
+        if (updater_.configured()) checkAppUpdate(true);
     }
 
     const ImVec2 margin = ImGui::GetStyle().WindowPadding;
@@ -598,6 +641,7 @@ void App::drawHeader(ImDrawList* draw, ImVec2 origin, float width, float height)
     const std::string warning = system_.environmentWarning();
     std::string right = warning.empty() ? "v" SAVETINKER_VERSION : warning;
     if (ftp_ && ftp_->running()) right = "FTP  " + right;
+    if (!jobs_.empty()) right = jobs_.front().label + "...  " + right;
     const float rightWidth = ImGui::CalcTextSize(right.c_str()).x;
 
     // Narrow screens drop the leading path parts first.
@@ -622,6 +666,8 @@ void App::drawFooter(ImDrawList* draw, ImVec2 origin, float width, float height)
     float x = origin.x + width;
     const float y = origin.y + (height - ImGui::GetFontSize()) * 0.5f;
     auto hints = screens_.back()->hints(*this);
+    // A focused number or choice row changes with Left/Right.
+    if (ui::adjustableFocused() && !modalOpen()) hints.insert(hints.begin(), {"<>", tr("Change")});
     // L and R with the same label (previous and next tab, page or file) share one legend entry.
     for (auto it = hints.begin(); it != hints.end(); ++it) {
         if (it->button != "L") continue;
@@ -639,7 +685,7 @@ void App::drawFooter(ImDrawList* draw, ImVec2 origin, float width, float height)
                      ImGui::GetFontSize() * 1.75f;
         return total;
     };
-    for (const char* button : {"ZR", "ZL", "X", "+", "-", "L/R", "L", "R"}) {
+    for (const char* button : {"ZR", "ZL", "X", "+", "Ctrl+Q", "-", "L/R", "L", "R", "<>"}) {
         if (hintsWidth() <= width) break;
         std::erase_if(hints, [&](const Hint& hint) { return hint.button == button; });
     }
@@ -759,7 +805,8 @@ void App::drawPrompt() {
 }
 
 void App::drawDialog() {
-    if (!dialog_) return;
+    if (dialogs_.empty()) return;
+    auto* dialog_ = &dialogs_.front();
     if (!dialog_->opened) {
         ImGui::OpenPopup("##dialog");
         dialog_->opened = true;
@@ -797,7 +844,25 @@ void App::drawDialog() {
         } else if (dialog_->onConfirm) {
             const bool destructive = dialog_->destructive;
             if (!destructive && ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-            if (destructive ? ui::dangerButton(dialog_->confirmLabel.c_str()) : ui::primaryButton(dialog_->confirmLabel.c_str())) {
+            if (destructive) {
+                // Held, not pressed: a stray A cannot delete or overwrite anything.
+                constexpr float kHoldSeconds = 0.8f;
+                const std::string label = trf("Hold: {}", dialog_->confirmLabel);
+                ui::dangerButton(label.c_str());
+                const bool keyHeld = ImGui::IsItemFocused() && (ImGui::IsKeyDown(ImGuiKey_GamepadFaceDown) || ImGui::IsKeyDown(ImGuiKey_Enter) ||
+                                                                ImGui::IsKeyDown(ImGuiKey_Space));
+                if (ImGui::IsItemActive() || keyHeld) dialog_->held += ImGui::GetIO().DeltaTime;
+                else dialog_->held = 0;
+                const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+                const float fill = std::min(1.0f, dialog_->held / kHoldSeconds);
+                if (fill > 0)
+                    ImGui::GetWindowDrawList()->AddRectFilled(min, ImVec2(min.x + (max.x - min.x) * fill, max.y), IM_COL32(255, 255, 255, 60),
+                                                              ImGui::GetStyle().FrameRounding);
+                if (dialog_->held >= kHoldSeconds) {
+                    action = dialog_->onConfirm;
+                    done = true;
+                }
+            } else if (ui::primaryButton(dialog_->confirmLabel.c_str())) {
                 action = dialog_->onConfirm;
                 done = true;
             }
@@ -810,7 +875,7 @@ void App::drawDialog() {
         }
         if (done) {
             ImGui::CloseCurrentPopup();
-            dialog_.reset();
+            dialogs_.pop_front();
         }
         ImGui::EndPopup();
         if (action) action(*this);

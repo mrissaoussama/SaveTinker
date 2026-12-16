@@ -29,6 +29,10 @@ void writeSaveAsync(App& app, SaveTarget& target, const st::Document& document, 
 
 // Display text for a stored backup reason.
 std::string backupReasonLabel(const st::BackupRecord& record);
+// "2026-12-16T17:18:39Z" as local time, "2026-12-16 18:18". Unchanged when it does not parse.
+std::string localTime(const std::string& utc);
+// A backup in lists: its name, or the time and reason.
+std::string backupLabel(const st::BackupRecord& record);
 
 // `fields`: values edited on screen; byte counts cover the rest. With `onDiscard` it is the
 // unsaved-changes prompt on leaving: write and close, close without writing, or stay.

@@ -247,11 +247,19 @@ Document loadDocument(SaveMount& mount, const MountOpener& reopen) {
 
 void storeDocument(const Document& document, SaveMount& mount) {
     // Only files that were edited are compared with what is on disk; the rest were never changed.
+    std::vector<std::string> written;
     for (const auto& name : document.touchedFiles()) {
         const auto& content = document.file(name).bytes();
-        if (mount.read(name) != content) mount.write(name, content);
+        if (mount.read(name) != content) {
+            mount.write(name, content);
+            written.push_back(name);
+        }
     }
     mount.commit();
+    // Read back what was committed: a big file goes out in parts (Switch journal), so a failed part shows here.
+    for (const auto& name : written)
+        if (mount.read(name) != document.file(name).bytes())
+            throw std::runtime_error("the save reads back different from what was written (" + name + "); restore the backup");
 }
 
 }

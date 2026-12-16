@@ -1,4 +1,5 @@
 #include <doctest.h>
+#include <map>
 
 #include <nlohmann/json.hpp>
 
@@ -178,4 +179,26 @@ TEST_CASE("save paths with names Windows refuses are unsafe") {
     for (const char* path : {"CON", "nul.txt", "dir/com1.bin", "lpt9", "a.", "a ", "a<b", "a|b", "a?b", "a*b", "a\"b", "a\x01b"})
         CHECK_FALSE(st::isSafeSavePath(path));
     for (const char* path : {"console.bin", "com10", "dir/save.dat", "nullable"}) CHECK(st::isSafeSavePath(path));
+}
+
+namespace {
+
+// Drops the last byte of every write, like a write cut off part way.
+class ShortWriteMount : public st::SaveMount {
+public:
+    std::map<std::string, st::Bytes> files{{"save.dat", st::Bytes{1, 2, 3, 4}}};
+    std::vector<st::SaveFileEntry> listFiles() override { return {{"save.dat", files["save.dat"].size()}}; }
+    st::Bytes read(const std::string& path) override { return files.at(path); }
+    void write(const std::string& path, st::ByteView data) override { files[path] = st::Bytes(data.begin(), data.end() - 1); }
+    void remove(const std::string& path) override { files.erase(path); }
+    void commit() override {}
+};
+
+}
+
+TEST_CASE("a write that reads back different fails") {
+    ShortWriteMount mount;
+    auto document = st::loadDocument(mount);
+    document.writeValue<std::uint8_t>("save.dat", 0, 9);
+    CHECK_THROWS_WITH_AS(st::storeDocument(document, mount), doctest::Contains("reads back different"), std::runtime_error);
 }

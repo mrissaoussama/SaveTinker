@@ -154,7 +154,8 @@ public:
             focusSidebar_ = true;
             return false;
         }
-        if (document_ && document_->isDirty()) {
+        // Dirty but equal to the save on disk (edited back): nothing to ask.
+        if (document_ && document_->isDirty() && !document_->changesSinceLoad().empty()) {
             reviewing_ = true;
             closing_ = true;
             reviewFields_ = session_ ? session_->fieldChanges() : std::vector<st::FieldChange>{};
@@ -187,8 +188,8 @@ public:
             if (relaunch.activated) offerFullMemory(app);
         }
         if (detectWarning_) {
-            ui::wrappedText(detectReason_.empty() ? tr("Save not recognized by this editor.")
-                                                  : detectReason_,
+            ui::wrappedText((detectReason_.empty() ? tr("Save not recognized by this editor.") : detectReason_) + " " +
+                                tr("Writing is blocked unless you confirm."),
                             ui::color::Warning);
         }
 
@@ -329,7 +330,8 @@ private:
         try {
             host_ = std::make_unique<st::ScriptHost>(
                 *document_, context_,
-                st::packageModuleLoader(editor_.directory, app.editors().dependencyFolders(editor_.manifest), app.editors().libraryDir()));
+                st::packageModuleLoader(editor_.directory, app.editors().dependencyFolders(editor_.manifest), app.editors().libraryDir()),
+                app.system().scriptLimits());
         } catch (const std::exception& failure) {
             error_ = failure.what();
             return;
@@ -396,10 +398,7 @@ private:
     void handleShortcuts(App& app) {
         if (ui::pressed(ui::Button::ZL, true)) report(app, session_->undo(), true);
         if (ui::pressed(ui::Button::ZR, true)) report(app, session_->redo(), true);
-        if (ui::pressed(ui::Button::Plus)) {
-            reviewing_ = true;
-            reviewFields_ = session_->fieldChanges();
-        }
+        if (ui::pressed(ui::Button::Plus)) openReview(app);
         if (ui::pressed(ui::Button::Minus)) showLog_ = true;
         if (ui::pressed(ui::Button::X)) openSearch(app);
         const auto& links = session_->topLevelLinks();
@@ -470,16 +469,17 @@ private:
         }
     }
 
-    std::string actionChips(const UiNode& node) {
-        std::string chips;
-        for (const auto& action : node.actions) chips += "[" + action.label + "] ";
+    // The actions Y opens, shown after the label with the button that opens them.
+    static std::string actionChips(const App& app, const UiNode& node) {
+        std::string chips = app.buttonGlyph("Y") + " ";
+        for (std::size_t i = 0; i < node.actions.size(); ++i) chips += (i ? " / " : "") + node.actions[i].label;
         return chips;
     }
 
     void drawNode(App& app, const UiNode& node) {
         const ImVec2 start = ImGui::GetCursorScreenPos();
         const float width = ImGui::GetContentRegionAvail().x;
-        const std::string label = node.label + (node.actions.empty() ? "" : "   " + actionChips(node));
+        const std::string label = node.label + (node.actions.empty() ? "" : "   " + actionChips(app, node));
         switch (node.kind) {
         case WidgetKind::Integer:
         case WidgetKind::Float: {
@@ -650,7 +650,7 @@ private:
     }
 
     void drawSegmented(App& app, const UiNode& node, ImVec2 start, float width) {
-        const std::string label = node.label + (node.actions.empty() ? "" : "   " + actionChips(node));
+        const std::string label = node.label + (node.actions.empty() ? "" : "   " + actionChips(app, node));
         const auto result = ui::row("##s", label);
         trackFocus(node, result);
         const int step = node.editable() ? ui::horizontalInput(result.id, result.focused) : 0;
@@ -791,11 +791,19 @@ private:
         }
         if (ui::row("##write", tr("Write")).activated) {
             ImGui::CloseCurrentPopup();
-            reviewing_ = true;
-            reviewFields_ = session_->fieldChanges();
+            openReview(app);
         }
         if (ui::pressed(ui::Button::B)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
+    }
+
+    void openReview(App& app) {
+        if (document_->changesSinceLoad().empty()) {
+            app.toast(tr("No changes to write"));
+            return;
+        }
+        reviewing_ = true;
+        reviewFields_ = session_->fieldChanges();
     }
 
     void openSearch(App& app) {
@@ -871,12 +879,25 @@ private:
     }
 
     void write(App& app, bool closeAfter) {
+        // The editor did not recognize this save: its offsets may be wrong for it, so writing needs a second yes.
+        if (detectWarning_ && !writeConfirmed_) {
+            app.confirm(tr("Save not recognized"),
+                        tr("This editor did not recognize the save. Writing may damage it. A backup is made first if backups are on."),
+                        tr("Write anyway"), [this, closeAfter, alive = std::weak_ptr<bool>(alive_)](App& app) {
+                            if (alive.expired()) return;
+                            writeConfirmed_ = true;
+                            write(app, closeAfter);
+                        },
+                        true);
+            return;
+        }
         if (auto prepared = host_->beforeSave(); !prepared) {
             app.showMessage(tr("Editor could not prepare the save"), prepared.error());
             return;
         }
         writeSaveAsync(app, target_, *document_, "before edit: " + editor_.manifest.name, [this, closeAfter](App& app) {
             document_->markSaved();
+            session_->markSaved();
             if (closeAfter) {
                 app.pop();
                 return;
@@ -898,6 +919,7 @@ private:
     std::unique_ptr<st::EditorSession> session_;
     std::string error_;
     bool detectWarning_ = false;
+    bool writeConfirmed_ = false;
     std::string detectReason_;
     std::string saveVersionWarning_;
     std::size_t loggedEntries_ = 0;

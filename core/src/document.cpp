@@ -88,7 +88,6 @@ void Document::splice(const std::string& file, std::size_t offset, std::size_t l
         throw std::out_of_range("splice out of range in " + file);
     Patch patch{file, offset, buffer.readBytes(offset, length), Bytes(data.begin(), data.end())};
     if (patch.before == patch.after) return;
-    if (!originals_.contains(file)) originals_[file] = buffer.bytes();
     apply(patch, true);
     record(std::move(patch));
     notify(file);
@@ -101,6 +100,8 @@ void Document::setContent(const std::string& file, Bytes content) {
 void Document::apply(const Patch& patch, bool forward) {
     ++revisions_[patch.file];
     auto& bytes = mutableFile(patch.file).bytes();
+    // Undo past the last write changes a file too, so every path keeps the copy to compare with.
+    if (!originals_.contains(patch.file)) originals_[patch.file] = bytes;
     const Bytes& removed = forward ? patch.before : patch.after;
     const Bytes& inserted = forward ? patch.after : patch.before;
     const auto start = bytes.begin() + static_cast<std::ptrdiff_t>(patch.offset);
@@ -135,11 +136,13 @@ void Document::pushTransaction(Transaction transaction) {
     if (transaction.patches.empty()) return;
     history_.erase(history_.begin() + static_cast<std::ptrdiff_t>(cursor_), history_.end());
     if (savedCursor_ && *savedCursor_ > cursor_) savedCursor_.reset();
+    labelStart_ = std::min(labelStart_, cursor_);
     history_.push_back(std::move(transaction));
     cursor_ = history_.size();
     if (history_.size() > historyLimit_) {
         history_.erase(history_.begin());
         --cursor_;
+        if (labelStart_ > 0) --labelStart_;
         if (savedCursor_) {
             if (*savedCursor_ == 0) savedCursor_.reset();
             else --*savedCursor_;
@@ -202,7 +205,7 @@ std::optional<std::string> Document::redoLabel() const {
 
 std::vector<std::string> Document::appliedLabels() const {
     std::vector<std::string> labels;
-    for (std::size_t i = 0; i < cursor_; ++i) labels.push_back(history_[i].label);
+    for (std::size_t i = labelStart_; i < cursor_; ++i) labels.push_back(history_[i].label);
     return labels;
 }
 
@@ -212,6 +215,9 @@ bool Document::isDirty() const {
 
 void Document::markSaved() {
     savedCursor_ = cursor_;
+    labelStart_ = cursor_;
+    // What is on disk now is the new point of comparison.
+    originals_.clear();
 }
 
 std::vector<ChangedRange> Document::changesSinceLoad() const {

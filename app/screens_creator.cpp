@@ -15,6 +15,7 @@ namespace app {
 namespace {
 
 std::map<std::string, st::EditorTemplate> drafts;
+std::map<std::string, bool> draftOnDisk;
 
 std::filesystem::path draftPath(App& app, const std::string& titleId) {
     return app.platform().dataRoot() / "drafts" / (titleId + ".json");
@@ -323,17 +324,29 @@ void storeEditorDraft(App& app, const std::string& titleId) {
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     stream << st::templateToJson(editorDraft(app, titleId));
     if (!stream) app.toast(tr("Could not save the editor draft"), true);
+    else draftOnDisk[titleId] = true;
 }
 
 void discardEditorDraft(App& app, const std::string& titleId) {
     drafts.erase(titleId);
+    draftOnDisk[titleId] = false;
     std::error_code error;
     std::filesystem::remove(draftPath(app, titleId), error);
 }
 
 bool hasEditorDraft(App& app, const std::string& titleId) {
-    std::error_code error;
-    return drafts.contains(titleId) || std::filesystem::exists(draftPath(app, titleId), error);
+    // Asked every frame by the game screen; the SD card is slow on 3DS, so the answer is kept.
+    auto known = draftOnDisk.find(titleId);
+    if (known == draftOnDisk.end()) {
+        std::error_code error;
+        known = draftOnDisk.emplace(titleId, std::filesystem::exists(draftPath(app, titleId), error)).first;
+    }
+    return known->second;
+}
+
+const st::EditorTemplate* findEditorDraft(App& app, const std::string& titleId) {
+    if (auto found = drafts.find(titleId); found != drafts.end()) return &found->second;
+    return hasEditorDraft(app, titleId) ? &editorDraft(app, titleId) : nullptr;
 }
 
 std::unique_ptr<Screen> makeFieldScreen(const std::string& titleId, st::TemplateField field, st::Bytes content,

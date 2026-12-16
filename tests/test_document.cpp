@@ -154,3 +154,22 @@ TEST_CASE("listeners hear about writes, undo and redo") {
     document.undo();
     CHECK(calls == 3);
 }
+
+TEST_CASE("a write becomes the new point of comparison") {
+    auto document = makeDocument();
+    document.beginTransaction("Gold");
+    document.writeValue<std::uint8_t>("save.dat", 0, 5);
+    document.commitTransaction();
+    document.markSaved();
+    CHECK(document.changesSinceLoad().empty());
+    CHECK(document.appliedLabels().empty());
+    CHECK(document.touchedFiles().empty());
+    // Undo past the write changes the file on disk again, so it shows as a change.
+    document.undo();
+    const auto changes = document.changesSinceLoad();
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].offset == 0);
+    CHECK(document.touchedFiles() == std::vector<std::string>{"save.dat"});
+    document.redo();
+    CHECK(document.changesSinceLoad().empty());
+}

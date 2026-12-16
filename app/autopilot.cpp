@@ -49,6 +49,7 @@ std::optional<Autopilot> Autopilot::load(const std::filesystem::path& script, st
         int count = 1;
         words >> command >> argument >> count;
         if (command == "press") autopilot.steps_.push_back({Step::Kind::Press, argument, std::max(1, count)});
+        else if (command == "hold") autopilot.steps_.push_back({Step::Kind::Hold, argument, std::max(1, count)});
         else if (command == "wait") autopilot.steps_.push_back({Step::Kind::Wait, {}, std::max(1, std::atoi(argument.c_str()))});
         else if (command == "shot") autopilot.steps_.push_back({Step::Kind::Shot, argument, 1});
         else if (command == "tap" || command == "drag") {
@@ -78,6 +79,10 @@ bool Autopilot::beforeFrame() {
             touchPath_.clear();
             waitFrames_ = std::max(waitFrames_, 3);
         }
+        return true;
+    }
+    if (holdFrames_ > 0) {
+        --holdFrames_;
         return true;
     }
     if (releaseKey_) {
@@ -121,6 +126,15 @@ bool Autopilot::beforeFrame() {
             ++index_;
             waitFrames_ = 2;
             return true;
+        case Step::Kind::Hold: {
+            const auto found = buttonKeys().find(step.argument);
+            ++index_;
+            if (found == buttonKeys().end()) continue;
+            io.AddKeyEvent(found->second, true);
+            releaseKey_ = found->second;
+            holdFrames_ = step.count;
+            return true;
+        }
         case Step::Kind::Press: {
             const auto found = buttonKeys().find(step.argument);
             if (found == buttonKeys().end()) {

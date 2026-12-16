@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <format>
 #include <map>
 
@@ -83,9 +85,35 @@ std::string backupReasonLabel(const st::BackupRecord& record) {
     if (reason == "before import") return tr("Before import");
     if (reason == "before hex edit") return tr("Before hex edit");
     if (reason == "before ftp") return tr("Before FTP");
+    if (reason == "before reset") return tr("Before reset");
     for (const std::string_view prefix : {"before edit: ", "before edit with "})
         if (reason.starts_with(prefix)) return trf("Before edit: {}", reason.substr(prefix.size()));
     return reason;  // older records stored translated text
+}
+
+std::string localTime(const std::string& utc) {
+    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+    if (std::sscanf(utc.c_str(), "%d-%d-%dT%d:%d:%dZ", &year, &month, &day, &hour, &minute, &second) != 6) return utc;
+    const auto date = std::chrono::year_month_day(std::chrono::year(year), std::chrono::month(static_cast<unsigned>(month)),
+                                                  std::chrono::day(static_cast<unsigned>(day)));
+    if (!date.ok()) return utc;
+    const auto time = std::chrono::sys_days(date) + std::chrono::hours(hour) + std::chrono::minutes(minute) + std::chrono::seconds(second);
+    const std::time_t seconds = std::chrono::system_clock::to_time_t(time);
+    std::tm local{};
+#ifdef _WIN32
+    if (localtime_s(&local, &seconds) != 0) return utc;
+#else
+    if (!localtime_r(&seconds, &local)) return utc;
+#endif
+    char text[32];
+    return std::strftime(text, sizeof text, "%Y-%m-%d %H:%M", &local) ? std::string(text) : utc;
+}
+
+std::string backupLabel(const st::BackupRecord& record) {
+    const std::string when = localTime(record.createdAt);
+    if (!record.name.empty()) return record.name + "   " + when;
+    const std::string reason = backupReasonLabel(record);
+    return reason.empty() ? when : when + "   " + reason;
 }
 
 bool drawReviewChanges(App& app, const st::Document& document, const std::function<void()>& onConfirm,
@@ -94,60 +122,78 @@ bool drawReviewChanges(App& app, const st::Document& document, const std::functi
     const bool closing = static_cast<bool>(onDiscard);
     const char* popupId = closing ? trc("Unsaved changes") : trc("Review changes");
     ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    // On 3DS 30 x 20 lines is more than the screen; keep the buttons on it.
+    // Sized to its content, but never off the screen (3DS): the list scrolls instead.
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowSize(ImVec2(std::min(ImGui::GetFontSize() * 30, display.x * 0.94f), std::min(ImGui::GetFontSize() * 20, display.y * 0.9f)));
+    const float width = std::min(ImGui::GetFontSize() * 30, display.x * 0.94f);
+    ImGui::SetNextWindowSize(ImVec2(width, 0));
     if (!ImGui::IsPopupOpen(popupId)) ImGui::OpenPopup(popupId);
-    if (ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) {
         const auto ranges = document.changesSinceLoad();
         std::map<std::string, std::pair<std::size_t, std::size_t>> perFile;
         for (const auto& range : ranges) {
             perFile[range.file].first += 1;
             perFile[range.file].second += range.length;
         }
-        // Flattened so the d-pad walks the list and scrolls it, as in the other screens.
-        ImGui::BeginChild("##changes", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.4f), ImGuiChildFlags_NavFlattened);
-        if (closing) ui::wrappedText(tr("Edits not written yet."), ui::color::Warning);
-        if (ranges.empty()) {
-            ui::dimText(tr("No changes."));
-        }
-        if (!fields.empty()) {
-            ui::sectionTitle(tr("Values"));
-            for (const auto& field : fields) {
-                const std::string label = field.where.empty() ? field.label : field.where + " > " + field.label;
-                ImGui::PushID(field.id.c_str());
-                ui::row("##field", label, field.before + "  " + ui::glyph("\xE2\x86\x92", "->") + "  " + field.after, ui::color::Modified);
-                ImGui::PopID();
-            }
-            if (!perFile.empty()) ui::sectionTitle(tr("Files"));
-        }
-        for (const auto& [file, totals] : perFile) {
-            ImGui::TextUnformatted(file.c_str());
-            ImGui::SameLine();
-            const std::string bytes = totals.second == 1 ? tr("1 byte") : trf("{} bytes", totals.second);
-            const std::string places = totals.first == 1 ? tr("1 place") : trf("{} places", totals.first);
-            ui::dimText(trf("{} in {}", bytes, places));
-        }
         const auto labels = document.appliedLabels();
-        if (!labels.empty()) {
-            ui::sectionTitle(tr("Edits"));
-            // Repeated steps on one value (Left pressed five times) show once, with a count.
-            for (std::size_t i = 0; i < labels.size();) {
-                std::size_t same = 1;
-                while (i + same < labels.size() && labels[i + same] == labels[i]) ++same;
-                const std::string text = same == 1 ? labels[i] : labels[i] + "  " + ui::glyph("\xC3\x97", "x") + std::to_string(same);
-                ImGui::BulletText("%s", text.c_str());
-                i += same;
+        // Values say it all for editor changes; bytes and edit steps are for those who ask.
+        bool& showDetails = *ImGui::GetStateStorage()->GetBoolRef(ImGui::GetID("##details"), false);
+        const bool details = fields.empty() || showDetails;
+
+        const float listMax = display.y * 0.9f - ImGui::GetFrameHeightWithSpacing() * 3.0f;
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(ImGui::GetFontSize() * 3, listMax)));
+        // Flattened so the d-pad walks the list and scrolls it, as in the other screens.
+        ImGui::BeginChild("##changes", ImVec2(0, 0), ImGuiChildFlags_NavFlattened | ImGuiChildFlags_AutoResizeY);
+        if (closing && !ranges.empty()) ui::wrappedText(tr("Edits not written yet."), ui::color::Warning);
+        if (ranges.empty()) ui::dimText(tr("No changes."));
+        for (const auto& field : fields) {
+            const std::string label = field.where.empty() ? field.label : field.where + " > " + field.label;
+            ImGui::PushID(field.id.c_str());
+            ui::row("##field", label, field.before + "  " + ui::glyph("\xE2\x86\x92", "->") + "  " + field.after, ui::color::Modified);
+            ImGui::PopID();
+        }
+        if (!fields.empty() && !ranges.empty() &&
+            ui::row("##details", showDetails ? tr("Hide details") : tr("Show details"), ui::dropMark()).activated)
+            showDetails = !showDetails;
+        if (details && !ranges.empty()) {
+            if (!fields.empty()) ui::sectionTitle(tr("Files"));
+            for (const auto& [file, totals] : perFile) {
+                ImGui::TextUnformatted(file.c_str());
+                ImGui::SameLine();
+                const std::string bytes = totals.second == 1 ? tr("1 byte") : trf("{} bytes", totals.second);
+                const std::string places = totals.first == 1 ? tr("1 place") : trf("{} places", totals.first);
+                ui::dimText(trf("{} in {}", bytes, places));
+            }
+            if (!labels.empty()) {
+                ui::sectionTitle(tr("Edits"));
+                // Repeated steps on one value (Left pressed five times) show once, with a count.
+                for (std::size_t i = 0; i < labels.size();) {
+                    std::size_t same = 1;
+                    while (i + same < labels.size() && labels[i + same] == labels[i]) ++same;
+                    const std::string text = same == 1 ? labels[i] : labels[i] + "  " + ui::glyph("\xC3\x97", "x") + std::to_string(same);
+                    ImGui::BulletText("%s", text.c_str());
+                    i += same;
+                }
             }
         }
-        if (!app.settings().autoBackup) {
+        if (!ranges.empty() && !app.settings().autoBackup) {
             ImGui::Spacing();
             ui::wrappedText(tr("Automatic backups are off."), ui::color::Warning);
         }
         ui::wrapNavigation();
         ImGui::EndChild();
+        ImGui::Spacing();
 
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ranges.empty()) {
+            // Nothing differs from the save on disk: there is nothing to write.
+            if (ui::primaryButton(closing ? trc("Close") : trc("OK")) || ui::pressed(ui::Button::B)) {
+                ImGui::CloseCurrentPopup();
+                open = false;
+                if (closing) onDiscard();
+            }
+            ImGui::EndPopup();
+            return open;
+        }
         if (ui::primaryButton(closing ? trc("Write and close") : trc("Write save"))) {
             ImGui::CloseCurrentPopup();
             open = false;

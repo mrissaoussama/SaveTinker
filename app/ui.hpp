@@ -25,6 +25,10 @@ inline constexpr ImU32 Modified = IM_COL32(250, 140, 60, 255);
 enum class Button { B, X, Y, L, R, ZL, ZR, Plus, Minus, Left, Right };
 
 bool pressed(Button button, bool repeat = false);
+// Start on a pad, Ctrl+Q on a keyboard (Ctrl+S, the keyboard's +, writes in the editors).
+bool quitPressed();
+// A path as the system writes it (backslashes on Windows).
+std::string displayPath(std::string path);
 
 // Row height in lines of text; small screens use less than the default 2.3.
 void setRowLines(float lines);

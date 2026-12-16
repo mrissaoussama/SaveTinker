@@ -134,6 +134,8 @@ public:
     // Edited fields whose value now differs from the loaded save, in the order they were first edited.
     std::vector<FieldChange> fieldChanges();
     bool changed(const UiNode& node) const { return changedIds_.contains(node.id); }
+    // After a write (with Document::markSaved): the written values become the loaded ones.
+    void markSaved();
 
     struct BuildContext;
 

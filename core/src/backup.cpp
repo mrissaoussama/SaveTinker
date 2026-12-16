@@ -70,7 +70,7 @@ BackupManager::BackupManager(fs::path root, Clock clock) : root_(std::move(root)
 
 std::expected<BackupRecord, std::string> BackupManager::create(SaveMount& mount, const SaveInfo& save,
                                                                const std::string& titleName, const std::string& reason,
-                                                               BackupKind kind) {
+                                                               BackupKind kind, const std::string& name) {
     if (kind == BackupKind::Auto && reason == "manual") kind = BackupKind::Manual;
     const auto now = std::chrono::floor<std::chrono::seconds>(clock_());
     const auto stamp = std::format("{:%Y%m%d-%H%M%S}", now);
@@ -82,6 +82,7 @@ std::expected<BackupRecord, std::string> BackupManager::create(SaveMount& mount,
     record.slot = save.slotName();
     record.createdAt = std::format("{:%Y-%m-%dT%H:%M:%SZ}", now);
     record.reason = reason;
+    record.name = name;
     record.kind = kind;
     for (const auto& existing : list(save.titleId, record.slot)) record.sequence = std::max(record.sequence, existing.sequence);
     ++record.sequence;
@@ -108,6 +109,7 @@ std::expected<BackupRecord, std::string> BackupManager::create(SaveMount& mount,
             {"created_at", record.createdAt}, {"reason", record.reason}, {"kind", backupKindName(record.kind)},
             {"sequence", record.sequence}, {"files", files}};
         if (record.emptySave) meta["empty_save"] = true;
+        if (!record.name.empty()) meta["name"] = record.name;
         const auto text = meta.dump(2);
         // The record goes in last, under its final name only once complete: a folder without it is not a backup.
         const fs::path temporary = directory / (std::string(kRecordFile) + ".tmp");
@@ -138,6 +140,7 @@ std::optional<BackupRecord> BackupManager::readRecord(const fs::path& directory)
     record.slot = stringField(meta, "slot");
     record.createdAt = stringField(meta, "created_at");
     record.reason = stringField(meta, "reason");
+    record.name = stringField(meta, "name");
     // Records from before "kind" existed are automatic unless they were taken by hand.
     const std::string kind = stringField(meta, "kind");
     record.kind = kind.empty() && record.reason == "manual" ? BackupKind::Manual : BackupKind::Auto;
@@ -187,6 +190,26 @@ std::vector<BackupRecord> BackupManager::list(const std::string& titleId, const 
         return folderOrder(a.directory) > folderOrder(b.directory);
     });
     return records;
+}
+
+std::expected<void, std::string> BackupManager::rename(const BackupRecord& record, const std::string& name) const {
+    try {
+        std::ifstream stream(record.directory / kRecordFile);
+        auto meta = nlohmann::json::parse(stream, nullptr, false);
+        stream.close();
+        if (meta.is_discarded() || !meta.is_object()) return std::unexpected(std::string("the backup record cannot be read"));
+        if (name.empty()) meta.erase("name");
+        else meta["name"] = name;
+        const auto text = meta.dump(2);
+        const fs::path temporary = record.directory / (std::string(kRecordFile) + ".tmp");
+        writeWholeFile(temporary, ByteView(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+        std::error_code error;
+        fs::rename(temporary, record.directory / kRecordFile, error);
+        if (error) return std::unexpected("rename failed: " + error.message());
+    } catch (const std::exception& error) {
+        return std::unexpected(std::string("rename failed: ") + error.what());
+    }
+    return {};
 }
 
 std::expected<void, std::string> BackupManager::verify(const BackupRecord& record) const {

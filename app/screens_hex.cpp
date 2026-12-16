@@ -14,7 +14,9 @@ namespace app {
 
 namespace {
 
-constexpr std::size_t kColumns = 16;
+// Bytes per row: 16 where the screen has room, 8 on small ones (3DS top screen, 400 px).
+constexpr std::size_t kWideColumns = 16;
+constexpr std::size_t kNarrowColumns = 8;
 
 class HexScreen : public Screen {
 public:
@@ -32,7 +34,7 @@ public:
     }
 
     bool requestClose(App&) override {
-        if (document_ && document_->isDirty()) {
+        if (document_ && document_->isDirty() && !document_->changesSinceLoad().empty()) {
             reviewing_ = true;
             closing_ = true;
             return false;
@@ -57,17 +59,21 @@ public:
         std::string status = file() + "   " + ui::formatSize(buffer.size());
         if (files_.size() > 1) status += "   " + trf("{} of {}", fileIndex_ + 1, files_.size());
         if (compare_) status += "   " + trf("{} differences from backup", differences_.size());
+        // No room for the inspector: the offset and byte at the cursor at least.
+        if (!showInspector_ && cursor_ < buffer.size()) status += std::format("   0x{:X} = {}", cursor_, buffer.bytes()[cursor_]);
         ui::dimText(status);
 
-        const float inspectorWidth = ImGui::GetFontSize() * 13;
-        ImGui::BeginChild("##grid", ImVec2(ImGui::GetContentRegionAvail().x - inspectorWidth, 0), ImGuiChildFlags_None,
-                          ImGuiWindowFlags_NoNavInputs);
+        chooseLayout(buffer.size());
+        ImGui::BeginChild("##grid", ImVec2(showInspector_ ? ImGui::GetContentRegionAvail().x - inspectorWidth() : 0, 0),
+                          ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
         drawGrid(buffer);
         ImGui::EndChild();
-        ImGui::SameLine();
-        ImGui::BeginChild("##inspector", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
-        drawInspector(buffer);
-        ImGui::EndChild();
+        if (showInspector_) {
+            ImGui::SameLine();
+            ImGui::BeginChild("##inspector", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
+            drawInspector(buffer);
+            ImGui::EndChild();
+        }
 
         drawMenu(app);
         if (reviewing_) {
@@ -107,6 +113,40 @@ private:
 
     const std::string& file() const { return files_[fileIndex_]; }
 
+    float inspectorWidth() const { return ImGui::GetFontSize() * 12.5f; }
+
+    float gridWidth(std::size_t columns, bool ascii) const {
+        const float charWidth = ImGui::CalcTextSize("0").x;
+        const float asciiWidth = ImGui::CalcTextSize("W").x;
+        return charWidth * (static_cast<float>(offsetDigits_) + 1 + static_cast<float>(columns) * 3 + 0.6f + (ascii ? 2 : 0)) +
+               (ascii ? asciiWidth * static_cast<float>(columns) : 0) + ImGui::GetStyle().ScrollbarSize;
+    }
+
+    // Widest layout that fits: 16 columns, then 8; the text column and the inspector go last, inspector first.
+    void chooseLayout(std::size_t fileSize) {
+        offsetDigits_ = 4;
+        while (offsetDigits_ < 16 && (fileSize >> (offsetDigits_ * 4)) != 0) ++offsetDigits_;
+        const float room = ImGui::GetContentRegionAvail().x;
+        struct Layout {
+            std::size_t columns;
+            bool ascii;
+            bool inspector;
+        };
+        static constexpr Layout layouts[] = {{kWideColumns, true, true},  {kNarrowColumns, true, true}, {kNarrowColumns, false, true},
+                                             {kNarrowColumns, true, false}, {kNarrowColumns, false, false}};
+        Layout chosen = layouts[std::size(layouts) - 1];
+        for (const auto& layout : layouts) {
+            if (gridWidth(layout.columns, layout.ascii) + (layout.inspector ? inspectorWidth() : 0) <= room) {
+                chosen = layout;
+                break;
+            }
+        }
+        if (chosen.columns != columns_) followCursor_ = true;
+        columns_ = chosen.columns;
+        showAscii_ = chosen.ascii;
+        showInspector_ = chosen.inspector;
+    }
+
     void handleInput(App& app, std::size_t size) {
         if (size == 0) return;
         auto move = [&](std::ptrdiff_t delta) {
@@ -119,31 +159,37 @@ private:
         };
         if (key(ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_LeftArrow)) move(-1);
         if (key(ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight, ImGuiKey_RightArrow)) move(1);
-        if (key(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp, ImGuiKey_UpArrow)) move(-static_cast<std::ptrdiff_t>(kColumns));
-        if (key(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown, ImGuiKey_DownArrow)) move(kColumns);
-        if (ui::pressed(ui::Button::L, true) || ImGui::IsKeyPressed(ImGuiKey_PageUp)) move(-static_cast<std::ptrdiff_t>(kColumns * visibleRows_));
-        if (ui::pressed(ui::Button::R, true) || ImGui::IsKeyPressed(ImGuiKey_PageDown)) move(kColumns * visibleRows_);
+        const auto columns = static_cast<std::ptrdiff_t>(columns_);
+        if (key(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp, ImGuiKey_UpArrow)) move(-columns);
+        if (key(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown, ImGuiKey_DownArrow)) move(columns);
+        const auto page = columns * static_cast<std::ptrdiff_t>(visibleRows_);
+        if (ui::pressed(ui::Button::L, true) || ImGui::IsKeyPressed(ImGuiKey_PageUp)) move(-page);
+        if (ui::pressed(ui::Button::R, true) || ImGui::IsKeyPressed(ImGuiKey_PageDown)) move(page);
 
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown) || ImGui::IsKeyPressed(ImGuiKey_Enter)) editAtCursor(app);
         if (ui::pressed(ui::Button::Y)) ImGui::OpenPopup("##hexmenu");
         if (ui::pressed(ui::Button::X)) findNext(app);
         if (ui::pressed(ui::Button::ZL, true) && document_->undo()) refreshDifferences();
         if (ui::pressed(ui::Button::ZR, true) && document_->redo()) refreshDifferences();
-        if (ui::pressed(ui::Button::Plus)) reviewing_ = true;
+        if (ui::pressed(ui::Button::Plus)) {
+            if (document_->changesSinceLoad().empty()) app.toast(tr("No changes to write"));
+            else reviewing_ = true;
+        }
     }
 
     void drawGrid(const st::ByteBuffer& buffer) {
         auto* draw = ImGui::GetWindowDrawList();
         const float charWidth = ImGui::CalcTextSize("0").x;
         const float lineHeight = ImGui::GetTextLineHeightWithSpacing() * 1.15f;
-        const float offsetWidth = charWidth * 9;
+        const std::size_t columns = columns_;
+        const float offsetWidth = charWidth * static_cast<float>(offsetDigits_ + 1);
         const float byteWidth = charWidth * 3;
         const float asciiWidth = ImGui::CalcTextSize("W").x;
-        const std::size_t rows = (buffer.size() + kColumns - 1) / kColumns;
+        const std::size_t rows = (buffer.size() + columns - 1) / columns;
         visibleRows_ = std::max<std::size_t>(1, static_cast<std::size_t>(ImGui::GetContentRegionAvail().y / lineHeight) - 1);
 
         if (followCursor_) {
-            const float cursorY = static_cast<float>(cursor_ / kColumns) * lineHeight;
+            const float cursorY = static_cast<float>(cursor_ / columns) * lineHeight;
             const float scroll = ImGui::GetScrollY();
             const float height = ImGui::GetWindowHeight();
             if (cursorY < scroll) ImGui::SetScrollY(cursorY);
@@ -156,10 +202,10 @@ private:
         while (clipper.Step()) {
             for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
                 const ImVec2 origin = ImGui::GetCursorScreenPos();
-                const std::size_t base = static_cast<std::size_t>(row) * kColumns;
-                const auto offsetText = std::format("{:08X}", base);
+                const std::size_t base = static_cast<std::size_t>(row) * columns;
+                const auto offsetText = std::format("{:0{}X}", base, offsetDigits_);
                 draw->AddText(origin, ui::color::TextDim, offsetText.c_str());
-                for (std::size_t column = 0; column < kColumns && base + column < buffer.size(); ++column) {
+                for (std::size_t column = 0; column < columns && base + column < buffer.size(); ++column) {
                     const std::size_t index = base + column;
                     const auto value = buffer.bytes()[index];
                     const ImVec2 cell(origin.x + offsetWidth + column * byteWidth + (column >= 8 ? charWidth * 0.6f : 0), origin.y);
@@ -173,14 +219,15 @@ private:
                     const ImU32 tint = atCursor ? IM_COL32(15, 20, 25, 255) : value == 0 ? ui::color::TextDim : ui::color::Text;
                     draw->AddText(cell, tint, text.c_str());
 
+                    if (!showAscii_) continue;
                     const char printable = value >= 0x20 && value < 0x7F ? static_cast<char>(value) : '.';
                     const char glyph[2] = {printable, 0};
-                    const ImVec2 asciiCell(origin.x + offsetWidth + kColumns * byteWidth + charWidth * 2 + column * asciiWidth, origin.y);
+                    const ImVec2 asciiCell(origin.x + offsetWidth + columns * byteWidth + charWidth * 2 + column * asciiWidth, origin.y);
                     if (atCursor) draw->AddRectFilled(asciiCell, ImVec2(asciiCell.x + asciiWidth, asciiCell.y + lineHeight - 3), ui::color::AccentDim);
                     const float glyphOffset = (asciiWidth - ImGui::CalcTextSize(glyph).x) * 0.5f;
                     draw->AddText(ImVec2(asciiCell.x + glyphOffset, asciiCell.y), differs ? ui::color::Modified : ui::color::TextDim, glyph);
                 }
-                ImGui::Dummy(ImVec2(offsetWidth + kColumns * byteWidth + charWidth * 3 + asciiWidth * kColumns, lineHeight));
+                ImGui::Dummy(ImVec2(offsetWidth + columns * byteWidth + (showAscii_ ? charWidth * 3 + asciiWidth * columns : 0), lineHeight));
             }
         }
     }
@@ -264,7 +311,8 @@ private:
         }
         if (item("##mark", tr("Mark field here"))) markField(app);
         if (item("##signature", tr("Use as save signature"))) useAsSignature(app);
-        if (item("##draft", tr("Editor creator"), trf("{} fields", editorDraft(app, target_.save.titleId).fields.size())))
+        const auto* draft = findEditorDraft(app, target_.save.titleId);
+        if (item("##draft", tr("Editor creator"), draft ? trf("{} fields", draft->fields.size()) : ""))
             app.push(makeDraftScreen(target_.save.titleId));
         if (item("##compare", tr("Compare with latest backup"))) compareWithBackup(app);
         if (compare_) {
@@ -280,7 +328,9 @@ private:
 
     void collectMarkedFields(App& app) {
         marked_.clear();
-        for (const auto& field : editorDraft(app, target_.save.titleId).fields)
+        const auto* draft = findEditorDraft(app, target_.save.titleId);
+        if (!draft) return;
+        for (const auto& field : draft->fields)
             if (field.file == file()) marked_.push_back(field);
     }
 
@@ -291,7 +341,9 @@ private:
     }
 
     void markField(App& app) {
-        const auto& fields = editorDraft(app, target_.save.titleId).fields;
+        static const std::vector<st::TemplateField> none;
+        const auto* draft = findEditorDraft(app, target_.save.titleId);
+        const auto& fields = draft ? draft->fields : none;
         for (std::size_t i = 0; i < fields.size(); ++i) {
             const auto& field = fields[i];
             if (field.file == file() && cursor_ >= field.offset && cursor_ < field.offset + st::templateFieldSize(field))
@@ -425,6 +477,10 @@ private:
     std::size_t fileIndex_ = 0;
     std::size_t cursor_ = 0;
     std::size_t visibleRows_ = 16;
+    std::size_t columns_ = kWideColumns;
+    std::size_t offsetDigits_ = 8;
+    bool showAscii_ = true;
+    bool showInspector_ = true;
     bool followCursor_ = false;
     bool reviewing_ = false;
     bool closing_ = false;

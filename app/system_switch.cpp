@@ -131,6 +131,10 @@ public:
     }
 
     bool limitedMemory() const override { return appletMode_; }
+    // Album (applet) mode leaves the app a few hundred MB less.
+    st::ScriptLimits scriptLimits() const override {
+        return appletMode_ ? st::ScriptLimits{32u << 20, 200'000'000} : st::ScriptLimits{};
+    }
 
     std::optional<std::string> relaunchWithFullMemory(const std::string& titleId) override {
         const Result rc = appletRequestLaunchApplication(std::stoull(titleId, nullptr, 16), nullptr);

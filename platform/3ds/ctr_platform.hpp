@@ -56,9 +56,15 @@ private:
     bool detailsLoaded_ = false;
     bool detailsChanged_ = false;
     std::set<std::pair<std::uint64_t, std::uint16_t>> detailsUsed_;
-    // Which titles have a save and which extra data, from the last scan: opening two archives for each of a few
-    // hundred titles took most of the start-up time. Bit 0: save, bit 1: extra data.
-    std::map<std::uint64_t, std::uint8_t> savesCache_;
+    // Which titles have a save and which extra data, and their sizes, from the last scan: opening two archives for
+    // each of a few hundred titles took most of the start-up time. Bit 0: save, bit 1: extra data.
+    struct CachedSaves {
+        std::uint8_t mask = 0;
+        std::uint64_t saveSize = 0;
+        std::uint64_t extDataSize = 0;
+        bool operator==(const CachedSaves&) const = default;
+    };
+    std::map<std::uint64_t, CachedSaves> savesCache_;
     bool savesLoaded_ = false;
     bool fullScan_ = false;
     void loadSavesCache();

@@ -60,6 +60,14 @@ public:
     // 400x240: the 720p layout at 0.5 fits about 7 rows; this fits about 10.
     // Normal is about 10 px text, Small 9, Tiny 7.
     float minimumScale() const override { return 0.47f; }
+
+    // Old 3DS apps get about 64 MB in all and a 268 MHz CPU: a script must fail well before the console runs out,
+    // and a runaway loop must stop in seconds, not tens of seconds.
+    st::ScriptLimits scriptLimits() const override {
+        bool isNew = false;
+        APT_CheckNew3DS(&isNew);
+        return isNew ? st::ScriptLimits{32u << 20, 80'000'000} : st::ScriptLimits{16u << 20, 30'000'000};
+    }
     // Text is about 9 px here and cannot shrink much, so the interface size mostly changes row height.
     float rowLines(float uiScale) const override { return std::clamp(1.7f * uiScale * uiScale, 1.35f, 2.4f); }
 

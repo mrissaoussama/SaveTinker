@@ -41,6 +41,8 @@ struct Settings {
     int ftpPort = 5000;
     std::string ftpPassword;
     bool ftpOnStart = false;
+    // PC: accept connections from other devices, not only from this computer.
+    bool ftpLan = false;
 };
 
 // `defaultRepos` fill the repository list when the file has none yet (first start). Once saved, the list is

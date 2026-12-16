@@ -153,10 +153,16 @@ public:
     void write(const std::string& path, ByteView data) override {
         const WriteGuard guard;
         const std::string fsPath = archivePath(path);
+        // One file's size, not a listing of the whole archive for every write.
         std::uint64_t size = 0;
         bool exists = false;
-        for (const auto& entry : listFiles())
-            if (entry.path == path) exists = true, size = entry.size;
+        Handle file = 0;
+        if (R_SUCCEEDED(FSUSER_OpenFile(&file, archive_, fsMakePath(PATH_ASCII, fsPath.c_str()), FS_OPEN_READ, 0))) {
+            u64 found = 0;
+            exists = R_SUCCEEDED(FSFILE_GetSize(file, &found));
+            size = found;
+            FSFILE_Close(file);
+        }
         if (!exists) {
             createAndFill(fsPath, path, data);
             return;
@@ -367,7 +373,7 @@ struct Reader {
         return get(seen) && std::equal(seen, seen + 4, expected);
     }
 };
-constexpr char kSavesMagic[4] = {'S', 'T', 'S', '1'};
+constexpr char kSavesMagic[4] = {'S', 'T', 'S', '2'};
 
 void writeWhole(const std::filesystem::path& path, const std::vector<char>& data) {
     writeFileReplacing(path, std::span(reinterpret_cast<const std::uint8_t*>(data.data()), data.size()));
@@ -388,18 +394,20 @@ void CtrPlatform::loadSavesCache() {
     if (!in.magic(kSavesMagic) || !in.get(count)) return;
     for (std::uint32_t i = 0; i < count; ++i) {
         std::uint64_t id = 0;
-        std::uint8_t mask = 0;
-        if (!in.get(id) || !in.get(mask)) break;
-        savesCache_[id] = mask;
+        CachedSaves entry;
+        if (!in.get(id) || !in.get(entry.mask) || !in.get(entry.saveSize) || !in.get(entry.extDataSize)) break;
+        savesCache_[id] = entry;
     }
 }
 
 void CtrPlatform::storeSavesCache() {
     std::vector<char> out(kSavesMagic, kSavesMagic + 4);
     put(out, static_cast<std::uint32_t>(savesCache_.size()));
-    for (const auto& [id, mask] : savesCache_) {
+    for (const auto& [id, entry] : savesCache_) {
         put(out, id);
-        put(out, mask);
+        put(out, entry.mask);
+        put(out, entry.saveSize);
+        put(out, entry.extDataSize);
     }
     writeWhole(dataRoot() / "cache" / "saves.bin", out);
 }
@@ -464,7 +472,31 @@ std::string CtrPlatform::dsTitleId(const std::string& gameCode) {
 
 namespace {
 
-// The saves a title has: its save data and extra data, or its DSiWare save folder.
+// Total size of the files in an archive folder and its subfolders.
+std::uint64_t folderSize(FS_Archive archive, const std::u16string& folder) {
+    Handle handle = 0;
+    const FS_Path path{PATH_UTF16, static_cast<u32>((folder.size() + 1) * sizeof(char16_t)), folder.c_str()};
+    if (R_FAILED(FSUSER_OpenDirectory(&handle, archive, path))) return 0;
+    std::uint64_t total = 0;
+    std::vector<std::u16string> folders;
+    std::array<FS_DirectoryEntry, 16> entries{};
+    for (u32 count = 0; R_SUCCEEDED(FSDIR_Read(handle, &count, entries.size(), entries.data())) && count > 0;) {
+        for (u32 i = 0; i < count; ++i) {
+            const auto& entry = entries[i];
+            if (!(entry.attributes & FS_ATTRIBUTE_DIRECTORY)) {
+                total += entry.fileSize;
+                continue;
+            }
+            const std::u16string name(reinterpret_cast<const char16_t*>(entry.name));
+            folders.push_back(folder == u"/" ? u"/" + name : folder + u"/" + name);
+        }
+    }
+    FSDIR_Close(handle);
+    for (const auto& sub : folders) total += folderSize(archive, sub);
+    return total;
+}
+
+// The saves a title has, with their size: its save data and extra data, or its DSiWare save folder.
 std::vector<SaveInfo> titleSaves(std::uint64_t id, std::uint8_t mediaType, bool dsiWare, FS_Archive twl) {
     std::vector<SaveInfo> found;
     std::array<std::uint32_t, 3> storage{};
@@ -475,16 +507,19 @@ std::vector<SaveInfo> titleSaves(std::uint64_t id, std::uint8_t mediaType, bool 
         if (twl && R_SUCCEEDED(FSUSER_OpenDirectory(&folder, twl, fsMakePath(PATH_ASCII, path.c_str())))) {
             FSDIR_Close(folder);
             found.push_back({formatTitleId(id), SaveKind::Device});
+            found.back().size = folderSize(twl, std::u16string(path.begin(), path.end()));
         }
         return found;
     }
     if (R_SUCCEEDED(FSUSER_OpenArchive(&archive, ARCHIVE_USER_SAVEDATA, saveArchivePath(id, mediaType, storage)))) {
-        FSUSER_CloseArchive(archive);
         found.push_back({formatTitleId(id), SaveKind::Device});
+        found.back().size = folderSize(archive, u"/");
+        FSUSER_CloseArchive(archive);
     }
     if (R_SUCCEEDED(FSUSER_OpenArchive(&archive, ARCHIVE_EXTDATA, extDataPath(id, storage)))) {
-        FSUSER_CloseArchive(archive);
         found.push_back({formatTitleId(id), SaveKind::ExtData});
+        found.back().size = folderSize(archive, u"/");
+        FSUSER_CloseArchive(archive);
     }
     return found;
 }
@@ -509,7 +544,7 @@ std::vector<TitleInfo> CtrPlatform::titles() {
     if (R_FAILED(FSUSER_OpenArchive(&twl, ARCHIVE_NAND_TWL_FS, fsMakePath(PATH_EMPTY, "")))) twl = 0;
     loadSavesCache();
     const bool full = std::exchange(fullScan_, false) || savesCache_.empty();
-    std::map<std::uint64_t, std::uint8_t> seen;
+    std::map<std::uint64_t, CachedSaves> seen;
     std::size_t done = 0;
     for (const auto& title : titles) {
         reportScan(done++, titles.size());
@@ -517,17 +552,22 @@ std::vector<TitleInfo> CtrPlatform::titles() {
         // Game cards change; probe them every time.
         const auto cached = savesCache_.find(title.id);
         if (!full && cached != savesCache_.end() && title.mediaType != MEDIATYPE_GAME_CARD) {
-            if (cached->second & 1) found.push_back({formatTitleId(title.id), SaveKind::Device});
-            if (cached->second & 2) found.push_back({formatTitleId(title.id), SaveKind::ExtData});
+            const auto& entry = cached->second;
+            if (entry.mask & 1) found.push_back({formatTitleId(title.id), SaveKind::Device, {}, entry.saveSize});
+            if (entry.mask & 2) found.push_back({formatTitleId(title.id), SaveKind::ExtData, {}, entry.extDataSize});
         } else {
             const auto probe = Clock::now();
             found = titleSaves(title.id, title.mediaType, title.dsiWare, twl);
             probeTime += seconds(probe);
             ++probed;
         }
-        std::uint8_t mask = 0;
-        for (const auto& save : found) mask |= save.kind == SaveKind::ExtData ? 2 : 1;
-        seen[title.id] = mask;
+        CachedSaves entry;
+        for (const auto& save : found) {
+            const bool extData = save.kind == SaveKind::ExtData;
+            entry.mask |= extData ? 2 : 1;
+            (extData ? entry.extDataSize : entry.saveSize) = save.size;
+        }
+        seen[title.id] = entry;
         if (found.empty()) continue;
         std::ranges::move(found, std::back_inserter(scannedSaves_));
         TitleInfo info;

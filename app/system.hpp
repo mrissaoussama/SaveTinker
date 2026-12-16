@@ -8,6 +8,7 @@
 
 #include "qr_scanner.hpp"
 #include "savetinker/platform.hpp"
+#include "savetinker/script_host.hpp"
 
 namespace app {
 
@@ -31,6 +32,8 @@ public:
     virtual void enterWorkerThread() {}
     // Called each frame while a background task runs.
     virtual void whileTaskRuns() {}
+    // Memory and instruction caps for editor scripts; they run on the UI thread.
+    virtual st::ScriptLimits scriptLimits() const { return {}; }
     // Layout of a 720p screen scaled to the display, but never below this.
     virtual float minimumScale() const { return 0.5f; }
     // Row height in lines of text, for the interface size setting (1.0 is Normal).

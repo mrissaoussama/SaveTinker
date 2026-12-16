@@ -58,6 +58,7 @@ Settings loadSettings(const std::filesystem::path& path, const std::vector<std::
     if (const int port = read(root, "ftp_port", settings.ftpPort); port >= 1 && port <= 65535) settings.ftpPort = port;
     settings.ftpPassword = read(root, "ftp_password", settings.ftpPassword);
     settings.ftpOnStart = read(root, "ftp_on_start", settings.ftpOnStart);
+    settings.ftpLan = read(root, "ftp_lan", settings.ftpLan);
     if (auto folders = root.find("save_folders"); folders != root.end() && folders->is_array())
         for (const auto& folder : *folders)
             if (folder.is_string()) settings.saveFolders.push_back(folder.get<std::string>());
@@ -101,6 +102,7 @@ bool saveSettings(const std::filesystem::path& path, const Settings& settings) {
         {"ftp_port", settings.ftpPort},
         {"ftp_password", settings.ftpPassword},
         {"ftp_on_start", settings.ftpOnStart},
+        {"ftp_lan", settings.ftpLan},
         {"repos", repos},
         {"save_folders", settings.saveFolders},
         {"save_locations", locations},
