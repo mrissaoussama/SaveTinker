@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0
+
+- Reviewing an editor with large data files no longer slows the screen down, which also lost button presses
+  (Back, Install). Very long lines continue on the next rows.
+- Back and Install no longer stop working after a progress window closes.
+- Editors: moving through the page list no longer opens every page on the way, and letters such as g and q are not
+  cut off in it.
+- Editors: Back from a page returns to the row that opened it; Up and Down did nothing there before.
+- Review: the right stick scrolls smoothly in every direction, and dragging scrolls sideways too.
+- Faster lists and dialogs: rows out of view are not drawn, game icons load as they scroll in, and the write
+  review, backup lists, hex comparison and QR codes are no longer worked out again every frame.
+- Editors: `list` widget to add, change and remove values, picked by name when the editor knows them.
+- Installing and opening an editor's code run in the background with a progress window. Installs are logged.
+- Lua: `st.game_data.read` takes `offset` and `length`, so editors can read parts of game files of any size.
+
 ## 0.5.1
 
 - Switch 2: game names and icons load (larger icon buffer, compressed title tables).
