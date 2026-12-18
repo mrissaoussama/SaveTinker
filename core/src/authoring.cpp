@@ -261,6 +261,7 @@ private:
                 if (node.flagSet(i)) set += (set.empty() ? "" : ", ") + node.options[i].label;
             return set.empty() ? "none" : set;
         }
+        case WidgetKind::List: return describeValue(node, node.value);
         case WidgetKind::Text: return "\"" + value(node) + "\"";
         default: return node.display.empty() ? value(node) : node.display;
         }

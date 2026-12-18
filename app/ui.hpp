@@ -57,6 +57,7 @@ struct RowResult {
     bool activated = false;
     bool focused = false;
     bool hovered = false;
+    bool visible = true;  // false when scrolled out of view
 };
 
 RowResult row(const char* id, const std::string& label, const std::string& value = {}, ImU32 valueColor = color::TextDim,
@@ -78,6 +79,8 @@ void wrappedText(const std::string& text, ImU32 color = color::Text);
 void emptyState(const std::string& title, const std::string& detail = {});
 void iconTile(const Texture& texture, const std::string& name, float size);
 void qrCode(const std::string& text, float size);
+// Scrolls the current window with the right stick (3DS: C-stick).
+void scrollWithRightStick();
 bool primaryButton(const char* label, float width = 0.0f);
 bool dangerButton(const char* label, float width = 0.0f);
 void progressBar(float fraction, const std::string& overlay);

@@ -14,7 +14,16 @@
 
 namespace st {
 
-using UiValue = std::variant<std::monostate, bool, std::int64_t, double, std::string>;
+using UiScalar = std::variant<std::monostate, bool, std::int64_t, double, std::string>;
+
+struct UiList {
+    std::vector<UiScalar> items;
+    auto operator<=>(const UiList&) const = default;
+};
+
+using UiValue = std::variant<std::monostate, bool, std::int64_t, double, std::string, UiList>;
+
+UiValue toValue(const UiScalar& scalar);
 
 std::string uiValueToString(const UiValue& value);
 
@@ -29,6 +38,7 @@ enum class WidgetKind {
     Choice,
     Segmented,
     Flags,
+    List,
     Button,
     Label,
     Note,
@@ -66,7 +76,13 @@ struct UiNode {
     UiValue onValue = true;
     UiValue offValue = false;
     std::size_t maxLength = 0;
+    // Lists: what one item is (Integer, Float or Text). Options name the known values.
+    WidgetKind itemKind = WidgetKind::Integer;
+    bool unique = false;
+    bool custom = false;       // values outside the options can be typed
+    std::size_t maxItems = 0;  // 0: no limit
     Bytes image;
+    std::string imageKey;  // same for the same picture
     std::string pageId;
     int bindingRef = 0;
     int actionRef = 0;
@@ -76,6 +92,8 @@ struct UiNode {
     std::optional<std::size_t> selectedOption() const;
     bool flagSet(std::size_t optionIndex) const;
     bool toggleState() const;
+    const std::vector<UiScalar>& items() const;  // empty unless this is a list
+    const UiOption* optionFor(const UiValue& wanted) const;
 };
 
 struct UiPage {
@@ -122,6 +140,9 @@ public:
 
     std::expected<void, std::string> setValue(const UiNode& node, const UiValue& value);
     std::expected<void, std::string> setFlag(const UiNode& node, std::size_t optionIndex, bool enabled);
+    std::expected<void, std::string> addItem(const UiNode& node, const UiValue& value);
+    std::expected<void, std::string> setItem(const UiNode& node, std::size_t index, const UiValue& value);
+    std::expected<void, std::string> removeItem(const UiNode& node, std::size_t index);
     std::expected<void, std::string> press(const UiNode& node);
     std::expected<void, std::string> runAction(const UiNode& node, std::size_t actionIndex);
 
@@ -140,6 +161,7 @@ public:
     struct BuildContext;
 
 private:
+    std::expected<void, std::string> store(const UiNode& node, const UiValue& value);
     std::expected<void, std::string> invoke(int functionRef, const std::string& label, const UiValue* argument,
                                             int bindingRef = 0);
     std::expected<UiValue, std::string> readBinding(int table, int ref);

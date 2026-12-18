@@ -173,6 +173,38 @@ std::vector<Token> LuaHighlighter::line(std::string_view text) {
     return tokens;
 }
 
+std::vector<CodeRow> layoutCode(std::string_view text, bool lua, std::size_t maxBytes) {
+    std::vector<CodeRow> rows;
+    LuaHighlighter highlighter;
+    std::size_t number = 0;
+    for (std::size_t start = 0; start < text.size();) {
+        const auto end = std::min(text.find('\n', start), text.size());
+        auto line = text.substr(start, end - start);
+        start = end + 1;
+        if (line.ends_with('\r')) line.remove_suffix(1);
+
+        CodeRow row{++number, {}};
+        std::size_t used = 0;
+        for (auto [kind, rest] : lua ? highlighter.line(line) : std::vector<Token>{{TokenKind::Plain, line}}) {
+            while (rest.size() > maxBytes - used) {
+                // Not in the middle of a UTF-8 character.
+                std::size_t cut = maxBytes - used;
+                while (cut > 0 && (static_cast<unsigned char>(rest[cut]) & 0xC0) == 0x80) --cut;
+                if (cut == 0 && used == 0) cut = maxBytes;
+                if (cut > 0) row.tokens.push_back({kind, rest.substr(0, cut)});
+                rest.remove_prefix(cut);
+                rows.push_back(std::move(row));
+                row = {};
+                used = 0;
+            }
+            if (!rest.empty()) row.tokens.push_back({kind, rest});
+            used += rest.size();
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
 std::vector<CodeFinding> summarizeScript(std::string_view code) {
     static const std::regex writes(R"(:(set|setBit|setBytes|setStr|setContent|splice|field|flag|text)\s*\()");
     static const std::regex requires_(R"(require\s*\(?\s*["']([^"']+)["'])");

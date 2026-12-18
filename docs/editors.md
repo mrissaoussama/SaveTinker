@@ -80,6 +80,7 @@ end
 | `segmented` | `states` or `options`. |
 | `tristate` | `states` or `options`, exactly 3. Default `{[0] = "Off", [1] = "On", [2] = "Mixed"}`. |
 | `multiselect` | `bits = {[0] = "Fire", [3] = "Ice"}` (or `options`). Bits 0-63. `on_change` gets the whole mask. |
+| `list` | Values that can be added, changed and removed. See [Lists](#lists). |
 | `button` | `run`. One undo step. |
 | `label` | `value` (no `bind` needed), `format = "hex"`. |
 | `note(text)`, `warning(text)` | A string or `{text = ...}`. |
@@ -107,6 +108,27 @@ All value widgets take `label`, `key`, `help`, `readonly`, `bind`, `on_change` a
 | `{[0] = "a", [5] = "b"}`, `{[7] = "x"}`, string keys | The keys. |
 | `{[1] = "a", [2] = "b"}` | **0, 1**: keys exactly 1..n make it a plain list. |
 | `st.map{[1] = "a", [2] = "b"}` | 1, 2. `st.labels` results are marked this way already. |
+
+### Lists
+
+```lua
+page:list{ label = "Characters", options = st.map{ [1] = "Ryu", [2] = "Luke" }, unique = true, custom = true,
+           bind = st.bind(function() return readIds(file) end, function(ids) writeIds(file, ids) end) }
+```
+
+`get()` returns the whole list as a table, `set(values)` gets the whole new one. `get()` also runs on the file as it was
+loaded (for the review and "Reset to loaded value"), so look offsets up inside it instead of keeping them.
+
+| Option | |
+|---|---|
+| `item` | `"int"` (default), `"float"` or `"text"`. |
+| `options` | Names of the known values: adding picks from them. Without it, values are typed. |
+| `custom = true` | With `options`: other values can be typed too. |
+| `unique = true` | Refuses a value that is already in the list. |
+| `max_items` | Most values the list can hold. |
+| `min`, `max`, `format`, `max_length` | Apply to each value. |
+
+Since 0.6.0. `if page.list then` tells whether the app has it.
 
 ## Bindings
 

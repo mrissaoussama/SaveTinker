@@ -149,6 +149,7 @@ public:
     bool requestClose(App& app) override {
         if (session_ && !session_->breadcrumbs().empty() && session_->breadcrumbs().size() > 1) {
             report(app, session_->back());
+            focusContent_ = true;
             return false;
         }
         if (canLeaveFields_ && fieldsHadFocus_) {
@@ -196,7 +197,10 @@ public:
 
         if (!app.modalOpen()) {
             handleShortcuts(app);
-            if (sidebarHadFocus_ && ui::pressed(ui::Button::Right)) focusContent_ = true;
+            if (sidebarHadFocus_ && ui::pressed(ui::Button::Right)) {
+                if (previewId_) enterPage(app, *previewId_, false);
+                else focusContent_ = true;
+            }
             // ImGui does not cross from the fields to the sidebar; without this, Left drops the focus.
             else if (canLeaveFields_ && fieldsHadFocus_ && !ui::adjustableFocused() && ui::pressed(ui::Button::Left)) focusSidebar_ = true;
         }
@@ -213,7 +217,7 @@ public:
             ImGui::BeginChild("##pages", ImVec2(sidebarWidth(links), 0));
             ui::holdFocusRequests(true);
             const std::string currentTop = session_->breadcrumbs().empty() ? "" : session_->breadcrumbs().front().id;
-            bool sidebarFocused = false;
+            bool sidebarFocused = false, previewing = false;
             auto pageRow = [&](const char* id, const std::string& label, const std::string& pageId) {
                 const bool current = pageId == currentTop;
                 if (current && focusSidebar_) {
@@ -225,24 +229,27 @@ public:
                 }
                 const auto result = ui::wrappedRow(id, label, current, maxLines);
                 sidebarFocused = sidebarFocused || result.focused;
-                if (result.focused && !current && !pending_) {
-                    pending_ = [this, &app, pageId] {
-                        report(app, session_->openTopLevel(pageId));
-                        previewed_ = true;
-                    };
+                // Opening runs the editor's script, so skip pages the focus only passes over.
+                if (result.focused && !current) {
+                    previewing = true;
+                    if (previewId_ != pageId) {
+                        previewId_ = pageId;
+                        previewSince_ = ImGui::GetTime();
+                    }
+                    if (!pending_ && ImGui::GetTime() - previewSince_ >= kPreviewDelay) {
+                        pending_ = [this, &app, pageId] {
+                            report(app, session_->openTopLevel(pageId));
+                            previewed_ = true;
+                        };
+                    }
                 }
-                if (result.activated) {
-                    pending_ = [this, &app, pageId, current] {
-                        if (!current) report(app, session_->openTopLevel(pageId));
-                        pageChanged_ = !current;
-                        focusContent_ = true;
-                    };
-                }
+                if (result.activated) enterPage(app, pageId, current);
                 if (current && pageChanged_) ImGui::SetScrollHereY(0.5f);
             };
             if (hasRootContent()) pageRow("##root", session_->root().title, "");
             for (const auto& link : links) pageRow(link.pageId.c_str(), link.label, link.pageId);
             sidebarHadFocus_ = sidebarFocused;
+            if (!previewing) previewId_.reset();
             ui::holdFocusRequests(false);
             ui::wrapNavigation();
             ImGui::EndChild();
@@ -304,6 +311,16 @@ public:
     }
 
 private:
+    static constexpr double kPreviewDelay = 0.15;
+
+    void enterPage(App& app, const std::string& pageId, bool current) {
+        pending_ = [this, &app, pageId, current] {
+            if (!current) report(app, session_->openTopLevel(pageId));
+            pageChanged_ = !current;
+            focusContent_ = true;
+        };
+    }
+
     void startLoad(App& app) {
         stage_ = Stage::Reading;
         if (const auto missing = app.editors().missingDependencies(editor_.manifest); !missing.empty()) {
@@ -502,17 +519,7 @@ private:
                         edit(app, node, node.kind == WidgetKind::Integer ? UiValue(static_cast<std::int64_t>(std::llround(next))) : UiValue(next));
                 }
             }
-            if (result.activated) {
-                std::string range;
-                if (node.min && node.max) range = trf(" ({} to {})", formatBound(node, *node.min), formatBound(node, *node.max));
-                app.promptText({node.label + range, formatNumber(node), node.hex ? TextKind::Hex : TextKind::Number, 32},
-                               [this, node](App& app, std::string text) {
-                                   if (node.hex && !text.starts_with("0x") && !text.starts_with("0X")) text = "0x" + text;
-                                   auto value = parseNumber(node, text);
-                                   if (!value) return app.toast(tr("Not a valid number"), true);
-                                   edit(app, node, *value);
-                               });
-            }
+            if (result.activated) promptValue(app, node, [this, node](App& app, UiValue value) { edit(app, node, std::move(value)); });
             break;
         }
         case WidgetKind::Text: {
@@ -522,8 +529,7 @@ private:
             trackFocus(node, result);
             if (result.activated && !node.editable()) app.toast(tr("Read only"));
             if (result.activated && node.editable())
-                app.promptText({node.label, text, TextKind::Text, node.maxLength},
-                               [this, node](App& app, std::string value) { edit(app, node, value); });
+                promptValue(app, node, [this, node](App& app, UiValue value) { edit(app, node, std::move(value)); });
             break;
         }
         case WidgetKind::Toggle: {
@@ -534,7 +540,7 @@ private:
             break;
         }
         case WidgetKind::Choice: {
-            const auto selected = node.selectedOption();
+            const auto selected = ImGui::IsRectVisible(ImVec2(width, ui::rowHeight())) ? node.selectedOption() : std::nullopt;
             const std::string value = selected ? node.options[*selected].label : trf("Unknown ({})", st::uiValueToString(node.value));
             const auto result = ui::row("##c", label, value + "  " + ui::dropMark(),
                                         session_->changed(node) ? ui::color::Modified : selected ? ui::color::Text : ui::color::Warning);
@@ -559,6 +565,7 @@ private:
             }
             break;
         }
+        case WidgetKind::List: drawList(app, node, label); break;
         case WidgetKind::Button: {
             const auto result = ui::row("##b", label, "", ui::color::Accent);
             ImGui::GetWindowDrawList()->AddText(ImVec2(start.x + width - ImGui::GetFontSize() * 1.5f, start.y + (ui::rowHeight() - ImGui::GetFontSize()) * 0.5f),
@@ -578,7 +585,7 @@ private:
         case WidgetKind::Separator: ImGui::Separator(); break;
         case WidgetKind::Image: {
             if (!node.label.empty()) ui::dimText(node.label);
-            const auto texture = app.textures().get(std::format("img:{:08x}:{}", st::crc32(node.image), node.image.size()), node.image);
+            const auto texture = app.textures().get(node.imageKey, node.image);
             if (!texture) {
                 ui::dimText(tr("Cannot read this image."));
                 break;
@@ -650,10 +657,168 @@ private:
         }
     }
 
+    void promptValue(App& app, const UiNode& node, std::function<void(App&, UiValue)> onValue) {
+        if (node.kind == WidgetKind::Text) {
+            app.promptText({node.label, st::uiValueToString(node.value), TextKind::Text, node.maxLength},
+                           [onValue](App& app, std::string text) { onValue(app, std::move(text)); });
+            return;
+        }
+        std::string range;
+        if (node.min && node.max) range = trf(" ({} to {})", formatBound(node, *node.min), formatBound(node, *node.max));
+        app.promptText({node.label + range, formatNumber(node), node.hex ? TextKind::Hex : TextKind::Number, 32},
+                       [node, onValue](App& app, std::string text) {
+                           if (node.hex && !text.starts_with("0x") && !text.starts_with("0X")) text = "0x" + text;
+                           auto value = parseNumber(node, text);
+                           if (!value) return app.toast(tr("Not a valid number"), true);
+                           onValue(app, *value);
+                       });
+    }
+
+    // One list item as a widget of its own, to format and prompt like one.
+    static UiNode listItem(const UiNode& node, std::optional<std::size_t> index) {
+        UiNode item;
+        item.kind = node.itemKind;
+        item.label = node.label;
+        item.min = node.min;
+        item.max = node.max;
+        item.hex = node.hex;
+        item.maxLength = node.maxLength;
+        if (index && *index < node.items().size()) item.value = st::toValue(node.items()[*index]);
+        return item;
+    }
+
+    void drawList(App& app, const UiNode& node, const std::string& label) {
+        const auto& items = node.items();
+        const bool editable = node.editable();
+        const bool full = node.maxItems && items.size() >= node.maxItems;
+        const std::string count = node.maxItems ? std::format("{} / {}", items.size(), node.maxItems) : std::to_string(items.size());
+        const auto header = ui::row("##list", label, editable && !full ? count + "   + " + tr("Add") : count,
+                                    session_->changed(node) ? ui::color::Modified : editable ? ui::color::Accent : ui::color::TextDim);
+        trackFocus(node, header);
+        bool openPicker = false, openMenu = false;
+        const auto change = [&](std::optional<std::size_t> index) {
+            listNode_ = node.id;
+            listIndex_ = index;
+            choiceFilter_.clear();
+            if (node.options.empty()) promptItem(app, node, index);
+            else openPicker = true;
+        };
+        if (header.activated) {
+            if (!editable) app.toast(tr("Read only"));
+            else if (full) app.toast(tr("The list is full"));
+            else change(std::nullopt);
+        }
+
+        const float indent = ImGui::GetFontSize() * 1.2f;
+        ImGui::Indent(indent);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            std::string name, detail;
+            auto color = ui::color::TextDim;
+            if (ImGui::IsRectVisible(ImVec2(ImGui::GetContentRegionAvail().x, ui::rowHeight()))) {
+                const auto item = listItem(node, i);
+                const auto text = formatNumber(item);
+                const auto* option = node.optionFor(item.value);
+                name = option ? option->label : node.options.empty() ? text : trf("Unknown ({})", text);
+                detail = node.options.empty() ? std::format("#{}", i + 1) : text;
+                if (!option && !node.options.empty() && !node.custom) color = ui::color::Warning;
+            }
+            const auto result = ui::row("##item", name, detail, color);
+            if (result.focused) {
+                lastFieldFocus_[session_->currentPage().id] = result.id;
+                fieldsFocused_ = true;
+                focusedHelp_ = node.help;
+                focusedHasActions_ = editable || !node.actions.empty();
+                if (focusedHasActions_ && ui::pressed(ui::Button::Y)) {
+                    listNode_ = node.id;
+                    listIndex_ = i;
+                    openMenu = true;
+                }
+            }
+            if (result.activated) {
+                if (editable) change(i);
+                else app.toast(tr("Read only"));
+            }
+            ImGui::PopID();
+        }
+        ImGui::Unindent(indent);
+
+        if (openPicker) ImGui::OpenPopup("##listpicker");
+        if (openMenu) ImGui::OpenPopup("##listmenu");
+        if (listNode_ != node.id) return;
+        drawListPicker(app, node);
+        drawListMenu(app, node, header.id);
+    }
+
+    void promptItem(App& app, const UiNode& node, std::optional<std::size_t> index) {
+        promptValue(app, listItem(node, index), [this, node, index](App& app, UiValue value) { storeItem(app, node, index, std::move(value)); });
+    }
+
+    void storeItem(App& app, const UiNode& node, std::optional<std::size_t> index, UiValue value) {
+        pending_ = [this, &app, node, index, value = std::move(value)] {
+            report(app, index ? session_->setItem(node, *index, value) : session_->addItem(node, value));
+        };
+    }
+
+    void drawListPicker(App& app, const UiNode& node) {
+        if (!beginPicker("##listpicker")) return;
+        const auto index = listIndex_;
+        const bool adding = !index;
+        const auto& items = node.items();
+        ui::sectionTitle(adding ? trf("Add to {}", node.label) : node.label);
+        if (node.custom && ui::row("##custom", tr("Other value..."), "", ui::color::Accent).activated) {
+            ImGui::CloseCurrentPopup();
+            promptItem(app, node, index);
+        }
+        const auto* selected = adding ? nullptr : node.optionFor(listItem(node, index).value);
+        const auto taken = [&](const UiValue& value) {
+            return node.unique && std::ranges::any_of(items, [&](const st::UiScalar& item) { return st::toValue(item) == value; });
+        };
+        drawOptions(app, node, selected, taken, [&](const st::UiOption& option) {
+            if (&option != selected) {
+                if (taken(option.value)) return app.toast(tr("Already in the list"));
+                storeItem(app, node, index, option.value);
+            }
+            // Stays open, several values are often added in a row.
+            const bool full = node.maxItems && items.size() + 1 >= node.maxItems;
+            if (!adding || full) ImGui::CloseCurrentPopup();
+        });
+        ImGui::EndPopup();
+    }
+
+    // Rows take the width there is, so the title alone would set it.
+    static void limitMenuSize() {
+        const ImVec2 most = ImGui::GetIO().DisplaySize * 0.8f;
+        ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(ImGui::GetFontSize() * 16, most.x), 0), most);
+    }
+
+    void drawListMenu(App& app, const UiNode& node, ImGuiID headerId) {
+        limitMenuSize();
+        if (!ImGui::BeginPopup("##listmenu")) return;
+        const auto index = listIndex_.value_or(0);
+        if (index >= node.items().size()) {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
+        }
+        const auto item = listItem(node, index);
+        const auto* option = node.optionFor(item.value);
+        ui::sectionTitle(option ? option->label : formatNumber(item));
+        if (node.editable() && ui::row("##remove", tr("Remove")).activated) {
+            pending_ = [this, &app, node, index] { report(app, session_->removeItem(node, index)); };
+            if (index + 1 == node.items().size()) ui::restoreFocus(headerId);
+            ImGui::CloseCurrentPopup();
+        }
+        drawUndoRows(app);
+        drawActionRows(app, node);
+        ImGui::EndPopup();
+    }
+
     void drawSegmented(App& app, const UiNode& node, ImVec2 start, float width) {
         const std::string label = node.label + (node.actions.empty() ? "" : "   " + actionChips(app, node));
         const auto result = ui::row("##s", label);
         trackFocus(node, result);
+        if (!result.visible && !result.focused) return;
         const int step = node.editable() ? ui::horizontalInput(result.id, result.focused) : 0;
         const auto selected = node.selectedOption();
         auto* draw = ImGui::GetWindowDrawList();
@@ -680,12 +845,26 @@ private:
         if (next && (*next != current || !selected)) edit(app, node, node.options[*next].value);
     }
 
-    void drawChoicePopup(App& app) {
+    static bool beginPicker(const char* id) {
         ImGui::SetNextWindowPos(ImGui::GetIO().DisplaySize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 22, ImGui::GetIO().DisplaySize.y * 0.75f));
-        if (!ImGui::BeginPopup("##choice")) return;
+        return ImGui::BeginPopup(id);
+    }
+
+    void drawChoicePopup(App& app) {
+        if (!beginPicker("##choice")) return;
         const auto& node = *choiceNode_;
         ui::sectionTitle(node.label);
+        drawOptions(app, node, node.optionFor(node.value), [](const UiValue&) { return false; }, [&](const st::UiOption& option) {
+            edit(app, node, option.value);
+            ImGui::CloseCurrentPopup();
+        });
+        ImGui::EndPopup();
+    }
+
+    // Picking an option does not close the popup by itself.
+    template <typename Taken, typename Pick>
+    void drawOptions(App& app, const UiNode& node, const st::UiOption* selected, Taken taken, Pick pick) {
         if (node.options.size() > 12) {
             if (ui::row("##filter", choiceFilter_.empty() ? tr("Search...") : trf("Search: {}", choiceFilter_), "", ui::color::Accent).activated ||
                 ui::pressed(ui::Button::X))
@@ -693,27 +872,24 @@ private:
                                [this](App&, std::string text) { choiceFilter_ = std::move(text); });
         }
         ImGui::BeginChild("##options", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
-        const auto selected = node.selectedOption();
-        auto lower = [](std::string text) {
-            std::ranges::transform(text, text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            return text;
-        };
+        ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
+        const st::UiOption* picked = nullptr;
         const auto filter = lower(choiceFilter_);
         for (std::size_t i = 0; i < node.options.size(); ++i) {
             const auto& option = node.options[i];
             if (!filter.empty() && lower(option.label).find(filter) == std::string::npos) continue;
             ImGui::PushID(static_cast<int>(i));
-            const bool isSelected = selected && *selected == i;
-            const auto result = ui::row("##opt", option.label, st::uiValueToString(option.value), ui::color::TextDim, isSelected);
+            const bool isSelected = selected == &option;
+            const bool inList = !isSelected && ImGui::IsRectVisible(ImVec2(1, ui::rowHeight())) && taken(option.value);
+            const auto result = ui::row("##opt", option.label, inList ? tr("added") : st::uiValueToString(option.value),
+                                        inList ? ui::color::Accent : ui::color::TextDim, isSelected);
             if (isSelected && ImGui::IsWindowAppearing()) ImGui::SetItemDefaultFocus(), ImGui::SetScrollHereY(0.5f);
-            if (result.activated) {
-                edit(app, node, option.value);
-                ImGui::CloseCurrentPopup();
-            }
+            if (result.activated) picked = &option;
             ImGui::PopID();
         }
+        ImGui::PopItemFlag();
         ImGui::EndChild();
-        ImGui::EndPopup();
+        if (picked) pick(*picked);
     }
 
     void drawFlagsPopup(App& app) {
@@ -743,11 +919,16 @@ private:
     }
 
     void drawActionsPopup(App& app) {
-        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x * 0.8f, ImGui::GetIO().DisplaySize.y * 0.8f));
+        limitMenuSize();
         if (!ImGui::BeginPopup("##actions")) return;
         const auto node = *actionNode_;
         ui::sectionTitle(node.label);
         drawUndoRows(app);
+        drawActionRows(app, node);
+        ImGui::EndPopup();
+    }
+
+    void drawActionRows(App& app, const UiNode& node) {
         for (std::size_t i = 0; i < node.actions.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
             if (ui::row("##action", node.actions[i].label).activated) {
@@ -762,7 +943,6 @@ private:
                 ImGui::CloseCurrentPopup();
             }
         }
-        ImGui::EndPopup();
     }
 
     // Old 3DS/2DS have no ZL/ZR, so undo and redo are also menu rows.
@@ -924,6 +1104,8 @@ private:
     bool showLog_ = false;
     bool pageChanged_ = false;
     bool previewed_ = false;
+    std::optional<std::string> previewId_;  // sidebar page under the focus, not opened yet
+    double previewSince_ = 0;
     std::string focusedHelp_;
     bool focusedHasActions_ = false;
     bool focusSidebar_ = false;
@@ -936,6 +1118,8 @@ private:
     std::optional<UiNode> choiceNode_;
     std::optional<UiNode> actionNode_;
     std::string choiceFilter_;
+    std::string listNode_;                  // list whose menu or picker is open
+    std::optional<std::size_t> listIndex_;  // none when adding
     std::string search_;
     std::function<void()> pending_;
 };

@@ -7,6 +7,7 @@
 #include <new>
 
 #include "lua_support.hpp"
+#include "savetinker/checksum.hpp"
 #include "savetinker/formats.hpp"
 
 namespace st {
@@ -18,6 +19,10 @@ constexpr const char* kStateType = "SaveTinker.UiState";
 
 }
 
+UiValue toValue(const UiScalar& scalar) {
+    return std::visit([](const auto& v) { return UiValue(v); }, scalar);
+}
+
 std::string uiValueToString(const UiValue& value) {
     return std::visit(
         [](const auto& v) -> std::string {
@@ -26,7 +31,11 @@ std::string uiValueToString(const UiValue& value) {
             else if constexpr (std::is_same_v<T, bool>) return v ? "true" : "false";
             else if constexpr (std::is_same_v<T, std::int64_t>) return std::to_string(v);
             else if constexpr (std::is_same_v<T, double>) return std::format("{}", v);
-            else return v;
+            else if constexpr (std::is_same_v<T, UiList>) {
+                std::string text;
+                for (const auto& item : v.items) text += (text.empty() ? "" : ", ") + uiValueToString(toValue(item));
+                return text;
+            } else return v;
         },
         value);
 }
@@ -34,6 +43,12 @@ std::string uiValueToString(const UiValue& value) {
 namespace {
 
 bool valuesEqual(const UiValue& a, const UiValue& b);
+
+std::string describeItem(const UiNode& node, const UiValue& item) {
+    if (const auto* option = node.optionFor(item)) return option->label;
+    if (node.hex && std::holds_alternative<std::int64_t>(item)) return std::format("0x{:X}", std::get<std::int64_t>(item));
+    return uiValueToString(item);
+}
 
 }
 
@@ -58,6 +73,15 @@ std::string describeValue(const UiNode& node, const UiValue& value) {
             if (mask && bit && *bit >= 0 && *bit < 64 && ((static_cast<std::uint64_t>(*mask) >> *bit) & 1u)) text += (text.empty() ? "" : ", ") + option.label;
         }
         return text.empty() ? "none" : text;
+    }
+    case WidgetKind::List: {
+        constexpr std::size_t kShown = 20;
+        const auto* list = std::get_if<UiList>(&value);
+        if (!list || list->items.empty()) return "empty";
+        std::string text = std::to_string(list->items.size()) + ": ";
+        for (std::size_t i = 0; i < std::min(list->items.size(), kShown); ++i)
+            text += (i ? ", " : "") + describeItem(node, toValue(list->items[i]));
+        return list->items.size() > kShown ? text + ", ..." : text;
     }
     case WidgetKind::Integer:
         if (node.hex && std::holds_alternative<std::int64_t>(value)) return std::format("0x{:X}", std::get<std::int64_t>(value));
@@ -101,6 +125,29 @@ UiValue readValue(lua_State* L, int index) {
     }
 }
 
+UiScalar toScalar(const UiValue& value) {
+    return std::visit(
+        [](const auto& v) -> UiScalar {
+            if constexpr (std::is_same_v<std::decay_t<decltype(v)>, UiList>) return std::monostate{};
+            else return v;
+        },
+        value);
+}
+
+UiValue readBound(lua_State* L, int index) {
+    if (!lua_istable(L, index)) return readValue(L, index);
+    index = lua_absindex(L, index);
+    UiList list;
+    const auto length = static_cast<lua_Integer>(lua_rawlen(L, index));
+    list.items.reserve(static_cast<std::size_t>(length));
+    for (lua_Integer i = 1; i <= length; ++i) {
+        lua_rawgeti(L, index, i);
+        list.items.push_back(toScalar(readValue(L, -1)));
+        lua_pop(L, 1);
+    }
+    return list;
+}
+
 void pushValue(lua_State* L, const UiValue& value) {
     std::visit(
         [L](const auto& v) {
@@ -109,7 +156,13 @@ void pushValue(lua_State* L, const UiValue& value) {
             else if constexpr (std::is_same_v<T, bool>) lua_pushboolean(L, v);
             else if constexpr (std::is_same_v<T, std::int64_t>) lua_pushinteger(L, v);
             else if constexpr (std::is_same_v<T, double>) lua_pushnumber(L, v);
-            else lua_pushlstring(L, v.data(), v.size());
+            else if constexpr (std::is_same_v<T, UiList>) {
+                lua_createtable(L, static_cast<int>(v.items.size()), 0);
+                for (std::size_t i = 0; i < v.items.size(); ++i) {
+                    pushValue(L, toValue(v.items[i]));
+                    lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+                }
+            } else lua_pushlstring(L, v.data(), v.size());
         },
         value);
 }
@@ -317,12 +370,12 @@ UiNode readSpec(Context& context, WidgetKind kind) {
         if (!lua_isfunction(L, -1)) luaL_error(L, "'bind' needs get and set methods");
         lua_pushvalue(L, bind);
         lua_call(L, 1, 1);
-        node.value = readValue(L, -1);
+        node.value = readBound(L, -1);
         lua_pop(L, 1);
         node.bindingRef = context.storeRef(bind);
     } else {
         lua_getfield(L, 2, "value");
-        node.value = readValue(L, -1);
+        node.value = readBound(L, -1);
         lua_pop(L, 1);
     }
     lua_pop(L, 1);
@@ -399,6 +452,24 @@ int buildFlags(lua_State* L) {
     return add(context, std::move(node));
 }
 
+int buildList(lua_State* L) {
+    auto& context = checkBuilder(L);
+    auto node = readSpec(context, WidgetKind::List);
+    if (!std::holds_alternative<UiList>(node.value))
+        return luaL_error(L, "list '%s' needs a bind or value that gives a table", node.label.c_str());
+    const auto item = optStringField(L, 2, "item").value_or("int");
+    if (item == "int") node.itemKind = WidgetKind::Integer;
+    else if (item == "float") node.itemKind = WidgetKind::Float;
+    else if (item == "text") node.itemKind = WidgetKind::Text;
+    else return luaL_error(L, "list '%s': item must be int, float or text", node.label.c_str());
+    node.options = optionsField(L, 2, {"options"});
+    node.unique = boolField(L, 2, "unique");
+    node.custom = boolField(L, 2, "custom");
+    if (auto count = optNumberField(L, 2, "max_items")) node.maxItems = static_cast<std::size_t>(std::max(0.0, *count));
+    for (const auto& value : node.items()) node.display += (node.display.empty() ? "" : ", ") + describeItem(node, toValue(value));
+    return add(context, std::move(node));
+}
+
 int buildButton(lua_State* L) {
     auto& context = checkBuilder(L);
     auto node = readSpec(context, WidgetKind::Button);
@@ -458,6 +529,7 @@ int buildImage(lua_State* L) {
     } else {
         return luaL_error(L, "image '%s' needs data or pixels", node.label.c_str());
     }
+    node.imageKey = std::format("img:{:08x}:{}", crc32(node.image), node.image.size());
     return add(context, std::move(node));
 }
 
@@ -594,6 +666,7 @@ void registerUiTypes(lua_State* L) {
         {"segmented", lua::guarded<buildSegmented>},
         {"tristate", lua::guarded<buildTriState>},
         {"multiselect", lua::guarded<buildFlags>},
+        {"list", lua::guarded<buildList>},
         {"button", lua::guarded<buildButton>},
         {"label", lua::guarded<buildLabel>},
         {"note", lua::guarded<buildNote>},
@@ -658,6 +731,17 @@ std::optional<std::size_t> UiNode::selectedOption() const {
     for (std::size_t i = 0; i < options.size(); ++i)
         if (valuesEqual(options[i].value, value)) return i;
     return std::nullopt;
+}
+
+const std::vector<UiScalar>& UiNode::items() const {
+    static const std::vector<UiScalar> none;
+    const auto* list = std::get_if<UiList>(&value);
+    return list ? list->items : none;
+}
+
+const UiOption* UiNode::optionFor(const UiValue& wanted) const {
+    const auto found = std::ranges::find_if(options, [&](const UiOption& option) { return valuesEqual(option.value, wanted); });
+    return found == options.end() ? nullptr : &*found;
 }
 
 bool UiNode::flagSet(std::size_t optionIndex) const {
@@ -831,7 +915,7 @@ std::expected<UiValue, std::string> EditorSession::readBinding(int table, int re
     lua_getfield(L, binding, "get");
     lua_insert(L, binding);
     if (auto called = host_.call(1, 1); !called) return std::unexpected(called.error());
-    UiValue value = readValue(L, -1);
+    UiValue value = readBound(L, -1);
     lua_pop(L, 1);
     return value;
 }
@@ -925,11 +1009,11 @@ std::expected<void, std::string> EditorSession::reset(const UiNode& node) {
     return invoke(node.changeRef, "Reset " + node.label, &*original, node.bindingRef);
 }
 
-std::expected<void, std::string> EditorSession::setValue(const UiNode& node, const UiValue& value) {
-    if (!node.editable()) return std::unexpected("'" + node.label + "' is read only");
-    track(node);
-    UiValue checked = value;
-    if (node.kind == WidgetKind::Integer || node.kind == WidgetKind::Float) {
+namespace {
+
+// The value as the save takes it (whole numbers, text that fits), or why it does not fit.
+std::expected<UiValue, std::string> checkValue(const UiNode& node, WidgetKind kind, const UiValue& value) {
+    if (kind == WidgetKind::Integer || kind == WidgetKind::Float) {
         const double number = std::holds_alternative<std::int64_t>(value) ? static_cast<double>(std::get<std::int64_t>(value))
                               : std::holds_alternative<double>(value)     ? std::get<double>(value)
                                                                           : NAN;
@@ -937,10 +1021,12 @@ std::expected<void, std::string> EditorSession::setValue(const UiNode& node, con
         if ((node.min && number < *node.min) || (node.max && number > *node.max))
             return std::unexpected(std::format("'{}' must be between {} and {}", node.label, node.min.value_or(-INFINITY),
                                                node.max.value_or(INFINITY)));
-        if (node.kind == WidgetKind::Integer) checked = static_cast<std::int64_t>(std::llround(number));
-        else checked = number;
+        if (kind == WidgetKind::Float) return number;
+        // Not through double, which rounds large 64-bit values.
+        if (std::holds_alternative<std::int64_t>(value)) return value;
+        return static_cast<std::int64_t>(std::llround(number));
     }
-    if (node.kind == WidgetKind::Text && node.maxLength && std::get_if<std::string>(&value)) {
+    if (kind == WidgetKind::Text && node.maxLength && std::get_if<std::string>(&value)) {
         std::size_t units = 0;
         try {
             units = utf8ToUtf16(std::get<std::string>(value)).size();
@@ -950,7 +1036,65 @@ std::expected<void, std::string> EditorSession::setValue(const UiNode& node, con
         if (units > node.maxLength)
             return std::unexpected(std::format("'{}' can be at most {} characters", node.label, node.maxLength));
     }
-    return invoke(node.changeRef, node.label, &checked, node.bindingRef);
+    return value;
+}
+
+// Adds (index past the last item) or replaces one item of a list.
+std::expected<void, std::string> placeItem(const UiNode& node, UiList& list, std::size_t index, const UiValue& value) {
+    auto checked = checkValue(node, node.itemKind, value);
+    if (!checked) return std::unexpected(checked.error());
+    const bool adding = index == list.items.size();
+    if (adding && node.maxItems && list.items.size() >= node.maxItems)
+        return std::unexpected(std::format("'{}' can hold at most {} values", node.label, node.maxItems));
+    if (node.unique)
+        for (std::size_t i = 0; i < list.items.size(); ++i)
+            if (i != index && valuesEqual(toValue(list.items[i]), *checked))
+                return std::unexpected(std::format("{} is already in the list", describeItem(node, *checked)));
+    if (adding) list.items.push_back(toScalar(*checked));
+    else list.items[index] = toScalar(*checked);
+    return {};
+}
+
+}
+
+std::expected<void, std::string> EditorSession::store(const UiNode& node, const UiValue& value) {
+    if (!node.editable()) return std::unexpected("'" + node.label + "' is read only");
+    track(node);
+    return invoke(node.changeRef, node.label, &value, node.bindingRef);
+}
+
+std::expected<void, std::string> EditorSession::setValue(const UiNode& node, const UiValue& value) {
+    if (!node.editable()) return std::unexpected("'" + node.label + "' is read only");
+    if (node.kind == WidgetKind::List) {
+        const auto* wanted = std::get_if<UiList>(&value);
+        if (!wanted) return std::unexpected("'" + node.label + "' needs a list");
+        UiList list;
+        for (const auto& item : wanted->items)
+            if (auto placed = placeItem(node, list, list.items.size(), toValue(item)); !placed) return placed;
+        return store(node, list);
+    }
+    auto checked = checkValue(node, node.kind, value);
+    if (!checked) return std::unexpected(checked.error());
+    return store(node, *checked);
+}
+
+std::expected<void, std::string> EditorSession::addItem(const UiNode& node, const UiValue& value) {
+    return setItem(node, node.items().size(), value);
+}
+
+// Only the new value is checked: the save may hold repeated or out of range ones already.
+std::expected<void, std::string> EditorSession::setItem(const UiNode& node, std::size_t index, const UiValue& value) {
+    UiList list{node.items()};
+    if (node.kind != WidgetKind::List || index > list.items.size()) return std::unexpected("no such item");
+    if (auto placed = placeItem(node, list, index, value); !placed) return placed;
+    return store(node, list);
+}
+
+std::expected<void, std::string> EditorSession::removeItem(const UiNode& node, std::size_t index) {
+    UiList list{node.items()};
+    if (index >= list.items.size()) return std::unexpected("no such item");
+    list.items.erase(list.items.begin() + static_cast<std::ptrdiff_t>(index));
+    return store(node, list);
 }
 
 std::expected<void, std::string> EditorSession::setFlag(const UiNode& node, std::size_t optionIndex, bool enabled) {

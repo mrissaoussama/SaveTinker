@@ -124,6 +124,7 @@ public:
             {KEY_CPAD_LEFT, ImGuiKey_GamepadLStickLeft}, {KEY_CPAD_RIGHT, ImGuiKey_GamepadLStickRight},
             {KEY_CPAD_UP, ImGuiKey_GamepadLStickUp},     {KEY_CPAD_DOWN, ImGuiKey_GamepadLStickDown},
             {KEY_CSTICK_UP, ImGuiKey_GamepadRStickUp},   {KEY_CSTICK_DOWN, ImGuiKey_GamepadRStickDown},
+            {KEY_CSTICK_LEFT, ImGuiKey_GamepadRStickLeft}, {KEY_CSTICK_RIGHT, ImGuiKey_GamepadRStickRight},
         };
         for (const auto& [mask, key] : buttons) io.AddKeyEvent(key, (held & mask) != 0);
     }

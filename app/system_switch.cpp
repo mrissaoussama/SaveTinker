@@ -81,6 +81,8 @@ public:
         io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickDown, axis(-stick.y) > 0, axis(-stick.y));
 
         const HidAnalogStickState right = padGetStickPos(&pad_, 1);
+        io.AddKeyAnalogEvent(ImGuiKey_GamepadRStickLeft, axis(-right.x) > 0, axis(-right.x));
+        io.AddKeyAnalogEvent(ImGuiKey_GamepadRStickRight, axis(right.x) > 0, axis(right.x));
         io.AddKeyAnalogEvent(ImGuiKey_GamepadRStickUp, axis(right.y) > 0, axis(right.y));
         io.AddKeyAnalogEvent(ImGuiKey_GamepadRStickDown, axis(-right.y) > 0, axis(-right.y));
     }

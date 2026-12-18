@@ -64,3 +64,26 @@ page:int{ label = "Gold", bind = file:field(8, "u32") }
     CHECK(findings[2].line == 4);
     CHECK(findings[3].detail == "field");
 }
+
+TEST_CASE("layoutCode continues long lines on unnumbered rows") {
+    const std::string text = "ab\r\n\nxxxx\xC3\xA9yy\nend";
+    const auto rows = st::layoutCode(text, false, 5);
+    REQUIRE(rows.size() == 5);
+    CHECK(rows[0].number == 1);
+    CHECK(rows[0].tokens[0].text == "ab");
+    CHECK(rows[1].tokens.size() <= 1);
+    CHECK(rows[2].number == 3);
+    CHECK(rows[2].tokens[0].text == "xxxx");  // the two-byte character stays whole
+    CHECK(rows[3].number == 0);
+    CHECK(rows[3].tokens[0].text == "\xC3\xA9yy");
+    CHECK(rows[4].number == 4);
+}
+
+TEST_CASE("layoutCode keeps token colors across rows") {
+    const auto rows = st::layoutCode("local s = \"abcdefghij\"", true, 12);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].tokens.front().kind == st::TokenKind::Keyword);
+    CHECK(rows[0].tokens.back().kind == st::TokenKind::String);
+    CHECK(rows[1].tokens.front().kind == st::TokenKind::String);
+    CHECK(st::layoutCode("", true, 12).empty());
+}

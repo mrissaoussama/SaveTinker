@@ -87,6 +87,8 @@ public:
 
 private:
     std::vector<InstalledEditorInfo> scan(std::vector<BrokenEditor>* broken) const;
+    // Call with caching on and the mutex held.
+    const std::vector<InstalledEditorInfo>& kept() const;
 
     struct Cache {
         std::mutex mutex;

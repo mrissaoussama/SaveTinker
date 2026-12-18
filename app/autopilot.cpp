@@ -28,6 +28,7 @@ const std::map<std::string, ImGuiKey>& buttonKeys() {
         {"ZL", ImGuiKey_GamepadL2},      {"ZR", ImGuiKey_GamepadR2},       {"PLUS", ImGuiKey_GamepadStart},
         {"MINUS", ImGuiKey_GamepadBack}, {"UP", ImGuiKey_GamepadDpadUp},   {"DOWN", ImGuiKey_GamepadDpadDown},
         {"LEFT", ImGuiKey_GamepadDpadLeft}, {"RIGHT", ImGuiKey_GamepadDpadRight}, {"RSDOWN", ImGuiKey_GamepadRStickDown},
+        {"RSRIGHT", ImGuiKey_GamepadRStickRight},
         {"ENTER", ImGuiKey_Enter},       {"BACKSPACE", ImGuiKey_Backspace},
     };
     return keys;

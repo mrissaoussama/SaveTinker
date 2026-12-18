@@ -15,6 +15,8 @@
 #include "savetinker/manifest.hpp"
 #include "ui.hpp"
 
+#include <imgui_internal.h>
+
 #ifndef SAVETINKER_UPDATE_REPO
 #define SAVETINKER_UPDATE_REPO ""
 #endif
@@ -547,6 +549,19 @@ void App::applyStyle() {
     appliedScale_ = scale_;
 }
 
+// A popup nobody draws any more still counts as open in ImGui, which blocks Back and Install.
+static void closeAbandonedPopups() {
+    const auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+    for (int i = 0; i < stack.Size; ++i) {
+        // Opened this frame, its window comes with the next one.
+        if (!stack[i].Window || stack[i].Window->Active) continue;
+        // A screen opened meanwhile keeps its own focus.
+        const auto* focused = ImGui::GetCurrentContext()->NavWindow;
+        ImGui::ClosePopupToLevel(i, !focused || focused->RootWindow == stack[i].Window->RootWindow);
+        return;
+    }
+}
+
 void App::frame() {
     ui::beginFrame();
     // ImGui closes popups on B inside NewFrame, so use last frame's popup state to avoid also leaving the screen.
@@ -624,6 +639,7 @@ void App::frame() {
     ui::dragScroll();
     handleFooterTaps();
     retired_.clear();
+    closeAbandonedPopups();
     popupOpenAtEnd_ = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 }
 

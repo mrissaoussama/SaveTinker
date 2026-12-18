@@ -72,9 +72,20 @@ std::uint64_t BackupRecord::totalSize() const {
 
 BackupManager::BackupManager(fs::path root, Clock clock) : root_(std::move(root)), clock_(std::move(clock)) {}
 
+namespace {
+
+// Counts the change on every way out.
+struct CountChange {
+    std::atomic<std::uint64_t>& revision;
+    ~CountChange() { ++revision; }
+};
+
+}
+
 std::expected<BackupRecord, std::string> BackupManager::create(SaveMount& mount, const SaveInfo& save,
                                                                const std::string& titleName, const std::string& reason,
                                                                BackupKind kind, const std::string& name) {
+    const CountChange change{revision_};
     if (kind == BackupKind::Auto && reason == "manual") kind = BackupKind::Manual;
     const auto now = std::chrono::floor<std::chrono::seconds>(clock_());
     const auto stamp = std::format("{:%Y%m%d-%H%M%S}", now);
@@ -197,6 +208,7 @@ std::vector<BackupRecord> BackupManager::list(const std::string& titleId, const 
 }
 
 std::expected<void, std::string> BackupManager::rename(const BackupRecord& record, const std::string& name) const {
+    const CountChange change{revision_};
     try {
         std::ifstream stream(record.directory / kRecordFile);
         auto meta = nlohmann::json::parse(stream, nullptr, false);
@@ -303,6 +315,7 @@ std::expected<void, std::string> BackupManager::writeOver(const std::vector<std:
 }
 
 bool BackupManager::remove(const BackupRecord& record) const {
+    const CountChange change{revision_};
     std::error_code error;
     return st::removeTree(record.directory, error) > 0;
 }

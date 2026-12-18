@@ -103,18 +103,40 @@ bool wasDragged() {
     return ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] > limit * limit;
 }
 
+namespace {
+bool scrollsSideways(const ImGuiWindow* window) {
+    return (window->Flags & ImGuiWindowFlags_HorizontalScrollbar) && window->ScrollMax.x > 0.0f;
+}
+}
+
 void dragScroll() {
     auto& io = ImGui::GetIO();
     static ImGuiWindow* target = nullptr;
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         target = GImGui->HoveredWindow;
-        while (target && target->ScrollMax.y <= 0.0f && target->ParentWindow && !(target->Flags & ImGuiWindowFlags_Popup))
+        while (target && target->ScrollMax.y <= 0.0f && !scrollsSideways(target) && target->ParentWindow &&
+               !(target->Flags & ImGuiWindowFlags_Popup))
             target = target->ParentWindow;
     }
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) target = nullptr;
-    if (!target || !wasDragged() || target->ScrollMax.y <= 0.0f) return;
-    ImGui::SetScrollY(target, std::clamp(target->Scroll.y - io.MouseDelta.y, 0.0f, target->ScrollMax.y));
+    if (!target || !wasDragged() || (target->ScrollMax.y <= 0.0f && !scrollsSideways(target))) return;
+    if (target->ScrollMax.y > 0.0f)
+        ImGui::SetScrollY(target, std::clamp(target->Scroll.y - io.MouseDelta.y, 0.0f, target->ScrollMax.y));
+    if (scrollsSideways(target))
+        ImGui::SetScrollX(target, std::clamp(target->Scroll.x - io.MouseDelta.x, 0.0f, target->ScrollMax.x));
     ImGui::ClearActiveID();
+}
+
+void scrollWithRightStick() {
+    const auto axis = [](ImGuiKey negative, ImGuiKey positive) {
+        const auto value = [](ImGuiKey key) { return ImGui::IsKeyDown(key) ? ImGui::GetKeyData(key)->AnalogValue : 0.0f; };
+        return value(positive) - value(negative);
+    };
+    const float step = ImGui::GetFontSize() * 45 * std::min(ImGui::GetIO().DeltaTime, 0.1f);
+    const float x = axis(ImGuiKey_GamepadRStickLeft, ImGuiKey_GamepadRStickRight);
+    const float y = axis(ImGuiKey_GamepadRStickUp, ImGuiKey_GamepadRStickDown);
+    if (x != 0.0f) ImGui::SetScrollX(std::clamp(ImGui::GetScrollX() + x * step, 0.0f, ImGui::GetScrollMaxX()));
+    if (y != 0.0f) ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + y * step, 0.0f, ImGui::GetScrollMaxY()));
 }
 
 void wrapNavigation() {
@@ -191,7 +213,9 @@ RowResult row(const char* id, const std::string& label, const std::string& value
     result.focused = ImGui::IsItemFocused();
     if (result.focused && !(ImGui::GetCurrentWindow()->RootWindow->Flags & ImGuiWindowFlags_Popup)) lastFocused = result.id;
     result.hovered = ImGui::IsItemHovered();
+    result.visible = ImGui::IsItemVisible();
     ImGui::PopID();
+    if (!result.visible) return result;
 
     auto* draw = ImGui::GetWindowDrawList();
     const float padding = ImGui::GetStyle().FramePadding.x * 1.5f;
@@ -242,7 +266,9 @@ RowResult wrappedRow(const char* id, const std::string& label, bool selected, in
     const ImVec2 start = ImGui::GetCursorScreenPos();
     const auto result = row(id, "", {}, color::TextDim, selected, height);
     const ImVec2 textPos(start.x + padding, start.y + (height - shown) * 0.5f);
-    const ImVec4 clip(textPos.x, textPos.y, textPos.x + wrapWidth, textPos.y + shown);
+    // Descenders reach below the line height.
+    const float below = textHeight > shown ? ImGui::GetFontSize() * 0.2f : (height - shown) * 0.5f;
+    const ImVec4 clip(textPos.x, start.y, textPos.x + wrapWidth, textPos.y + shown + below);
     ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), textPos, color::Text, label.c_str(), nullptr,
                                         wrapWidth, &clip);
     return result;
@@ -332,7 +358,14 @@ void iconTile(const Texture& texture, const std::string& name, float size) {
 }
 
 void qrCode(const std::string& text, float size) {
-    const auto code = st::makeQrCode(text);
+    // Encoding takes milliseconds on a console.
+    static std::map<std::string, decltype(st::makeQrCode(text))> codes;
+    auto found = codes.find(text);
+    if (found == codes.end()) {
+        if (codes.size() >= 16) codes.clear();
+        found = codes.emplace(text, st::makeQrCode(text)).first;
+    }
+    const auto& code = found->second;
     if (!code) {
         dimText(tr("Too long for a QR code."));
         return;

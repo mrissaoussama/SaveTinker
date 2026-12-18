@@ -126,15 +126,20 @@ bool drawReviewChanges(App& app, const st::Document& document, const std::functi
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const float width = std::min(ImGui::GetFontSize() * 30, display.x * 0.94f);
     ImGui::SetNextWindowSize(ImVec2(width, 0));
-    if (!ImGui::IsPopupOpen(popupId)) ImGui::OpenPopup(popupId);
+    // Nothing edits the save while this is open.
+    static std::vector<st::ChangedRange> ranges;
+    static std::vector<std::string> labels;
+    if (!ImGui::IsPopupOpen(popupId)) {
+        ranges = document.changesSinceLoad();
+        labels = document.appliedLabels();
+        ImGui::OpenPopup(popupId);
+    }
     if (ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) {
-        const auto ranges = document.changesSinceLoad();
         std::map<std::string, std::pair<std::size_t, std::size_t>> perFile;
         for (const auto& range : ranges) {
             perFile[range.file].first += 1;
             perFile[range.file].second += range.length;
         }
-        const auto labels = document.appliedLabels();
         // Values say it all for editor changes; bytes and edit steps are for those who ask.
         bool& showDetails = *ImGui::GetStateStorage()->GetBoolRef(ImGui::GetID("##details"), false);
         const bool details = fields.empty() || showDetails;

@@ -140,8 +140,12 @@ private:
             app.promptText({tr("Backup name (optional)"), "", TextKind::Text, 64},
                            [save = selected_, name = entry.info.name](App& app, std::string label) { backUp(app, save, name, label); });
         }
-        const auto count = app.backups().list(titleId_, selected_.slotName()).size();
-        if (ui::row("##backups", tr("Backups"), std::to_string(count)).activated) {
+        // Reads every backup record from the SD card.
+        if (ImGui::IsWindowAppearing() || backupsRevision_ != app.backups().revision()) {
+            backupsRevision_ = app.backups().revision();
+            backupCount_ = app.backups().list(titleId_, selected_.slotName()).size();
+        }
+        if (ui::row("##backups", tr("Backups"), std::to_string(backupCount_)).activated) {
             ImGui::CloseCurrentPopup();
             app.push(makeBackupsScreen(selected_));
         }
@@ -253,6 +257,8 @@ private:
     std::string name_ = tr("Game");
     st::SaveInfo selected_;
     std::string focusedEditor_;
+    std::size_t backupCount_ = 0;
+    std::uint64_t backupsRevision_ = 0;
 };
 
 class BackupsScreen : public Screen {
@@ -263,7 +269,11 @@ public:
     std::vector<Hint> hints(const App&) const override { return {{"A", tr("Select")}, {"B", tr("Back")}}; }
 
     void draw(App& app) override {
-        const auto records = app.backups().list(save_.titleId, save_.slotName());
+        if (!recordsRevision_ || *recordsRevision_ != app.backups().revision()) {
+            recordsRevision_ = app.backups().revision();
+            records_ = app.backups().list(save_.titleId, save_.slotName());
+        }
+        const auto& records = records_;
         ui::dimText(app.saveLabel(save_) + "  \xC2\xB7  " + save_.titleId);
         if (records.empty()) ui::dimText(tr("No backups yet"));
         for (const auto& record : records) {
@@ -374,6 +384,8 @@ private:
     }
 
     st::SaveInfo save_;
+    std::vector<st::BackupRecord> records_;
+    std::optional<std::uint64_t> recordsRevision_;
     st::BackupRecord selected_;
 };
 

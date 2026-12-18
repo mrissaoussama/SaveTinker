@@ -447,7 +447,9 @@ private:
 
     bool isDifferent(std::size_t index) const {
         if (!compare_) return false;
-        return std::ranges::any_of(differences_, [index](const st::ByteRange& r) { return index >= r.offset && index < r.offset + r.length; });
+        // In file order.
+        const auto after = std::ranges::upper_bound(differences_, index, {}, &st::ByteRange::offset);
+        return after != differences_.begin() && index < std::prev(after)->offset + std::prev(after)->length;
     }
 
     void jumpToDifference(bool forward) {

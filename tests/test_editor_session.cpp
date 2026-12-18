@@ -479,3 +479,66 @@ TEST_CASE("an error caught inside a section does not leave the section open") {
     CHECK(f.has("Outside"));
     CHECK_FALSE(f.has("Broken"));
 }
+
+namespace {
+
+// Byte 0 holds the count, the values follow.
+constexpr const char* kListEditor = R"(
+    function build(ui, save)
+        local file = save:file("save.dat")
+        local bind = st.bind(function()
+            local out = {}
+            for i = 1, file:u8(0) do out[i] = file:u8(i) end
+            return out
+        end, function(values)
+            file:set(0, "u8", #values)
+            for i, v in ipairs(values) do file:set(i, "u8", v) end
+        end)
+        ui:list{ label = "Ids", key = "ids", bind = bind, options = { [3] = "Three", [7] = "Seven" },
+                 unique = true, custom = true, max = 100, max_items = 3 }
+    end
+)";
+
+}
+
+TEST_CASE("lists add, change and remove values") {
+    Fixture f(kListEditor);
+    CHECK(f.node("Ids").kind == WidgetKind::List);
+    CHECK(f.node("Ids").items().empty());
+    REQUIRE(f.session->addItem(f.node("Ids"), std::int64_t{7}).has_value());
+    REQUIRE(f.session->addItem(f.node("Ids"), std::int64_t{42}).has_value());
+    CHECK(f.byte(0) == 2);
+    CHECK(f.byte(2) == 42);
+    CHECK(f.node("Ids").display == "Seven, 42");
+    CHECK(f.session->changed(f.node("Ids")));
+    const auto changes = f.session->fieldChanges();
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].before == "empty");
+    CHECK(changes[0].after == "2: Seven, 42");
+
+    REQUIRE(f.session->setItem(f.node("Ids"), 1, std::int64_t{3}).has_value());
+    CHECK(f.byte(2) == 3);
+    REQUIRE(f.session->removeItem(f.node("Ids"), 0).has_value());
+    CHECK(f.byte(0) == 1);
+    CHECK(f.byte(1) == 3);
+    REQUIRE(f.session->undo().has_value());
+    CHECK(f.node("Ids").items().size() == 2);
+    REQUIRE(f.session->reset(f.node("Ids")).has_value());
+    CHECK(f.node("Ids").items().empty());
+    CHECK_FALSE(f.session->changed(f.node("Ids")));
+}
+
+TEST_CASE("lists refuse repeated, out of range and surplus values") {
+    Fixture f(kListEditor);
+    REQUIRE(f.session->addItem(f.node("Ids"), std::int64_t{7}).has_value());
+    CHECK_FALSE(f.session->addItem(f.node("Ids"), std::int64_t{7}).has_value());
+    CHECK_FALSE(f.session->addItem(f.node("Ids"), std::int64_t{101}).has_value());
+    CHECK_FALSE(f.session->addItem(f.node("Ids"), std::string("x")).has_value());
+    CHECK_FALSE(f.session->removeItem(f.node("Ids"), 1).has_value());
+    CHECK_FALSE(f.session->setItem(f.node("Ids"), 5, std::int64_t{1}).has_value());
+    REQUIRE(f.session->setItem(f.node("Ids"), 0, std::int64_t{7}).has_value());
+    REQUIRE(f.session->addItem(f.node("Ids"), std::int64_t{1}).has_value());
+    REQUIRE(f.session->addItem(f.node("Ids"), std::int64_t{2}).has_value());
+    CHECK_FALSE(f.session->addItem(f.node("Ids"), std::int64_t{4}).has_value());
+    CHECK(f.byte(0) == 3);
+}

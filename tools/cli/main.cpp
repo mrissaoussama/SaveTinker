@@ -185,6 +185,23 @@ std::optional<st::UiValue> parseValue(const st::UiNode& node, const std::string&
         for (const auto& option : node.options)
             if (option.label == text || st::uiValueToString(option.value) == text) return option.value;
         throw std::runtime_error("no option \"" + text + "\" for " + node.label);
+    case st::WidgetKind::List: {
+        // Comma separated option names or values. Empty clears the list.
+        st::UiList list;
+        st::UiNode item;
+        item.kind = node.itemKind;
+        for (std::size_t start = 0; start < text.size();) {
+            const auto comma = std::min(text.find(',', start), text.size());
+            const auto part = text.substr(start, comma - start);
+            start = comma + 1;
+            const auto named = std::ranges::find(node.options, part, &st::UiOption::label);
+            const auto value = named != node.options.end() ? named->value : *parseValue(item, part);
+            if (const auto* number = std::get_if<std::int64_t>(&value)) list.items.emplace_back(*number);
+            else if (const auto* real = std::get_if<double>(&value)) list.items.emplace_back(*real);
+            else list.items.emplace_back(st::uiValueToString(value));
+        }
+        return list;
+    }
     default: return std::nullopt;
     }
 }

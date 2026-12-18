@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <expected>
 #include <filesystem>
@@ -59,6 +60,8 @@ public:
     std::expected<void, std::string> rename(const BackupRecord& record, const std::string& name) const;
     // Newest first. Records of one slot are ordered by creation, not by the clock.
     std::vector<BackupRecord> list(const std::string& titleId, const std::string& slot = {}) const;
+    // Changes whenever list() may return something new.
+    std::uint64_t revision() const { return revision_; }
     std::expected<void, std::string> verify(const BackupRecord& record) const;
     std::expected<void, std::string> restore(const BackupRecord& record, SaveMount& mount) const;
     // Replaces the save with the files of any folder: a copied backup, or a save from another device.
@@ -77,6 +80,7 @@ private:
 
     std::filesystem::path root_;
     Clock clock_;
+    mutable std::atomic<std::uint64_t> revision_{0};
 };
 
 }

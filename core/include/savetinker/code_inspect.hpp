@@ -36,6 +36,14 @@ private:
     std::size_t blockLevel_ = 0;
 };
 
+// Lines longer than `maxBytes` continue on rows with number 0. Tokens point into the text passed in.
+struct CodeRow {
+    std::size_t number = 0;
+    std::vector<Token> tokens;
+};
+
+std::vector<CodeRow> layoutCode(std::string_view text, bool lua, std::size_t maxBytes);
+
 struct CodeFinding {
     enum class Kind { Writes, Requires, ReadsData, ReadsGameData, Note };
     Kind kind;

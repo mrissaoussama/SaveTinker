@@ -173,12 +173,17 @@ std::uint64_t EditorStore::revision() const {
 std::vector<InstalledEditorInfo> EditorStore::list(std::vector<BrokenEditor>* broken) const {
     const std::lock_guard lock(cache_->mutex);
     if (!cache_->on) return scan(broken);
+    const auto& editors = kept();
+    if (broken) broken->insert(broken->end(), cache_->broken.begin(), cache_->broken.end());
+    return editors;
+}
+
+const std::vector<InstalledEditorInfo>& EditorStore::kept() const {
     if (!cache_->valid) {
         cache_->broken.clear();
         cache_->editors = scan(&cache_->broken);
         cache_->valid = true;
     }
-    if (broken) broken->insert(broken->end(), cache_->broken.begin(), cache_->broken.end());
     return cache_->editors;
 }
 
@@ -218,15 +223,25 @@ std::vector<InstalledEditorInfo> EditorStore::scan(std::vector<BrokenEditor>* br
 }
 
 std::vector<InstalledEditorInfo> EditorStore::forGame(std::string_view platform, std::string_view titleId) const {
-    auto editors = list();
-    std::erase_if(editors, [&](const InstalledEditorInfo& e) { return !e.manifest.findGame(platform, titleId); });
-    return editors;
+    // Screens ask every frame.
+    std::vector<InstalledEditorInfo> matches;
+    const auto collect = [&](const std::vector<InstalledEditorInfo>& editors) {
+        for (const auto& editor : editors)
+            if (editor.manifest.findGame(platform, titleId)) matches.push_back(editor);
+    };
+    const std::lock_guard lock(cache_->mutex);
+    if (cache_->on) collect(kept());
+    else collect(scan(nullptr));
+    return matches;
 }
 
 std::optional<InstalledEditorInfo> EditorStore::find(std::string_view id) const {
-    for (auto& editor : list())
-        if (editor.manifest.id == id) return editor;
-    return std::nullopt;
+    const auto search = [&](const std::vector<InstalledEditorInfo>& editors) -> std::optional<InstalledEditorInfo> {
+        const auto found = std::ranges::find_if(editors, [&](const InstalledEditorInfo& e) { return e.manifest.id == id; });
+        return found == editors.end() ? std::nullopt : std::optional(*found);
+    };
+    const std::lock_guard lock(cache_->mutex);
+    return cache_->on ? search(kept()) : search(scan(nullptr));
 }
 
 std::expected<EditorPackage, std::string> EditorStore::load(std::string_view id) const {

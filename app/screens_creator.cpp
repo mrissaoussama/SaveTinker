@@ -54,10 +54,13 @@ std::string describeField(const st::TemplateField& field) {
 }
 
 std::string previewValue(const st::TemplateField& field, const st::Bytes& content) {
-    const st::ByteBuffer buffer(content);
-    if (field.offset + st::templateFieldSize(field) > buffer.size()) return tr("Past the end of the file");
+    const std::size_t size = st::templateFieldSize(field);
+    if (field.offset + size > content.size()) return tr("Past the end of the file");
+    // Runs every frame, and the file may be megabytes.
+    const auto first = content.begin() + static_cast<std::ptrdiff_t>(field.offset);
+    const st::ByteBuffer buffer(st::Bytes(first, first + static_cast<std::ptrdiff_t>(size)));
     const auto endian = field.bigEndian ? st::Endian::Big : st::Endian::Little;
-    const auto offset = static_cast<std::size_t>(field.offset);
+    constexpr std::size_t offset = 0;
     const auto& type = field.type;
     try {
         if (type == "bit") return ((buffer.bytes()[offset] >> field.bit) & 1) ? tr("on") : tr("off");

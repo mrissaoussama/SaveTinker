@@ -115,6 +115,10 @@ bool gameRow(App& app, const TitleEntry& title, std::size_t installedEditors, st
     const float height = std::max(ImGui::GetFontSize() * 2.6f, ui::rowHeight() * 1.48f);
     const ImVec2 start = ImGui::GetCursorScreenPos();
     const auto result = ui::row(title.info.titleId.c_str(), "", "", ui::color::TextDim, false, height);
+    if (!result.visible) {
+        ImGui::Dummy(ImVec2(0, 0));
+        return result.activated;
+    }
     const float pad = height * 0.147f;
     const float iconSize = height - pad * 2;
 
@@ -323,8 +327,21 @@ private:
                     gameChoices_.push_back({platform, st::platformDisplayName(platform), kConsoleGroup});
             }
             gameRowsRevision_ = app.listRevision();
+            shownGamesKey_.clear();
         }
         drawFilterRows(app, gameFilter_, gameChoices_, tr("Name or title ID"));
+        std::string key = app.settings().gameSort + "\n" + gameFilter_.query;
+        for (const auto& id : gameFilter_.show) key += "\n" + id;
+        if (shownGamesKey_ != key) {
+            shownGames_ = filterGames(app.settings().gameSort);
+            shownGamesKey_ = std::move(key);
+        }
+        if (shownGames_.empty()) ui::dimText(tr("No games match."));
+        for (const auto& row : shownGames_)
+            if (gameRow(app, *row.title, row.installed, row.inRepos)) openGame(app, *row.title);
+    }
+
+    std::vector<GameListRow> filterGames(const std::string& sort) const {
         const auto query = lowerAscii(gameFilter_.query);
         std::vector<GameListRow> rows;
         rows.reserve(gameRows_.size());
@@ -335,10 +352,8 @@ private:
             if (!gameFilter_.passes(gameChoices_, kConsoleGroup, [&](const std::string& id) { return info.platform == id; })) continue;
             rows.push_back(row);
         }
-        if (rows.empty()) ui::dimText(tr("No games match."));
-        sortGames(rows, app.settings().gameSort);
-        for (const auto& row : rows)
-            if (gameRow(app, *row.title, row.installed, row.inRepos)) openGame(app, *row.title);
+        sortGames(rows, sort);
+        return rows;
     }
 
     // One save and one editor made for the game: straight into the editor, if enabled.
@@ -362,6 +377,11 @@ private:
             editors_ = app.editors().list(&editorsBroken_);
             editorUpdates_ = app.catalog().findUpdates(app.editors().installedVersions());
             editorsRevision_ = app.listRevision();
+            editorChoices_ = {{"games", tr("Game editors"), kKindGroup}, {"generic", tr("Generic"), kKindGroup}};
+            for (const auto& editor : editors_)
+                for (const auto& platform : editor.manifest.platforms())
+                    if (std::ranges::none_of(editorChoices_, [&](const FilterChoice& c) { return c.id == platform; }))
+                        editorChoices_.push_back({platform, st::platformDisplayName(platform), kConsoleGroup});
         }
         const auto& broken = editorsBroken_;
         const auto& editors = editors_;
@@ -370,11 +390,7 @@ private:
             ui::emptyState(tr("No editors installed"), trf("Editor folder: {}", ui::displayPath(st::pathToUtf8(app.editors().root()))));
             return;
         }
-        std::vector<FilterChoice> choices = {{"games", tr("Game editors"), kKindGroup}, {"generic", tr("Generic"), kKindGroup}};
-        for (const auto& editor : editors)
-            for (const auto& platform : editor.manifest.platforms())
-                if (std::ranges::none_of(choices, [&](const FilterChoice& c) { return c.id == platform; }))
-                    choices.push_back({platform, st::platformDisplayName(platform), kConsoleGroup});
+        const auto& choices = editorChoices_;
         drawFilterRows(app, editorFilter_, choices, tr("Name or game"));
         const auto query = lowerAscii(editorFilter_.query);
         bool any = false;
@@ -821,11 +837,14 @@ private:
     ListFilter gameFilter_;
     std::vector<GameListRow> gameRows_;
     std::vector<FilterChoice> gameChoices_;
+    std::vector<GameListRow> shownGames_;
+    std::string shownGamesKey_;
     std::uint64_t gameRowsRevision_ = ~std::uint64_t{0};
     ListFilter editorFilter_;
     std::vector<st::InstalledEditorInfo> editors_;
     std::vector<st::BrokenEditor> editorsBroken_;
     std::vector<st::EditorUpdate> editorUpdates_;
+    std::vector<FilterChoice> editorChoices_;
     std::uint64_t editorsRevision_ = ~std::uint64_t{0};
     bool tabChanged_ = false;
     std::vector<std::string> languages_;

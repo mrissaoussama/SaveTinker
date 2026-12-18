@@ -1,6 +1,10 @@
 #include <algorithm>
+#include <chrono>
+#include <expected>
 #include <format>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <optional>
 
 #include "app.hpp"
@@ -71,6 +75,18 @@ void downloadFailed(App& app, const std::string& error) {
     app.refreshRepos(false);
 }
 
+// Runs on a worker thread.
+std::expected<st::InstalledEditorInfo, std::string> installPackage(App& app, const st::EditorPackage& package, const std::string& repoUrl,
+                                                                   const std::string& hash) {
+    const auto started = std::chrono::steady_clock::now();
+    auto installed = app.editors().install(package, repoUrl, hash);
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const std::string name = package.manifest.id + " v" + package.manifest.version;
+    app.log("install", installed ? std::format("{}: {} files in {:.2f}s", name, package.files.size(), took)
+                                 : std::format("{}: {}", name, installed.error()));
+    return installed;
+}
+
 void installDependencies(App& app, std::vector<st::Dependency> pending, std::vector<std::string> done = {}) {
     while (!pending.empty() && std::ranges::find(done, pending.front().id) != done.end()) pending.erase(pending.begin());
     if (pending.empty()) {
@@ -102,18 +118,17 @@ void installDependencies(App& app, std::vector<st::Dependency> pending, std::vec
         if (!package || package->manifest.id != entry.id)
             return [](App& app) { app.showMessage(tr("This package is not valid"), tr("Package id does not match the repository.")); };
         const auto hash = st::toHex(st::sha256(*bytes));
-        return [package = std::move(*package), repoUrl, hash, pending, done](App& app) mutable {
-            auto installed = app.editors().install(package, repoUrl, hash);
-            if (!installed) return app.showMessage(tr("Install failed"), installed.error());
-            done.push_back(package.manifest.id);
-            for (const auto& more : app.editors().missingDependencies(package.manifest)) pending.push_back(more);
-            installDependencies(app, std::move(pending), std::move(done));
-        };
+        auto installed = installPackage(app, *package, repoUrl, hash);
+        if (!installed) return [error = installed.error()](App& app) { app.showMessage(tr("Install failed"), error); };
+        auto next = pending;
+        for (const auto& more : app.editors().missingDependencies(package->manifest)) next.push_back(more);
+        auto finished = done;
+        finished.push_back(entry.id);
+        return [next = std::move(next), finished = std::move(finished)](App& app) { installDependencies(app, next, finished); };
     });
 }
 
-void offerDependencies(App& app, const st::EditorManifest& manifest) {
-    auto missing = app.editors().missingDependencies(manifest);
+void offerDependencies(App& app, const st::EditorManifest& manifest, const std::vector<st::Dependency>& missing) {
     if (missing.empty()) return;
     std::string list;
     for (const auto& dependency : missing)
@@ -134,17 +149,22 @@ void downloadAndInspect(App& app, const std::string& repoUrl, const st::RepoEdit
         if (package->manifest.id != entry.id)
             return [](App& app) { app.showMessage(tr("This package is not valid"), tr("Package id does not match the repository.")); };
         const auto hash = st::toHex(st::sha256(*bytes));
-        return [package = std::move(*package), repoUrl, hash](App& app) mutable {
-            std::optional<st::EditorPackage> previous;
-            if (auto installed = app.editors().load(package.manifest.id)) previous = std::move(*installed);
-            const std::string title = trf("Review {}", package.manifest.name);
-            auto copy = package;
-            app.push(makeInspectScreen(title, std::move(package), std::move(previous), [copy, repoUrl, hash](App& app) {
-                auto installed = app.editors().install(copy, repoUrl, hash);
-                if (!installed) return app.showMessage(tr("Install failed"), installed.error());
-                app.pop();
-                app.toast(trf("{} installed", copy.manifest.name));
-                offerDependencies(app, copy.manifest);
+        std::optional<st::EditorPackage> previous;
+        if (auto installed = app.editors().load(entry.id)) previous = std::move(*installed);
+        auto shared = std::make_shared<const st::EditorPackage>(std::move(*package));
+        return [shared, previous = std::move(previous), repoUrl, hash](App& app) mutable {
+            app.push(makeInspectScreen(trf("Review {}", shared->manifest.name), *shared, std::move(previous), [shared, repoUrl, hash](App& app) {
+                app.runTask(trf("Installing {}", shared->manifest.name), [&app, shared, repoUrl, hash](Progress&) -> std::function<void(App&)> {
+                    auto installed = installPackage(app, *shared, repoUrl, hash);
+                    if (!installed) return [error = installed.error()](App& app) { app.showMessage(tr("Install failed"), error); };
+                    auto missing = app.editors().missingDependencies(shared->manifest);
+                    // The task blocks input, so the review is still the top screen.
+                    return [shared, missing = std::move(missing)](App& app) {
+                        app.pop();
+                        app.toast(trf("{} installed", shared->manifest.name));
+                        offerDependencies(app, shared->manifest, missing);
+                    };
+                });
             }));
         };
     });
@@ -185,8 +205,14 @@ public:
 
         ui::sectionTitle(tr("Actions"));
         if (ui::row("##inspect", tr("Inspect code")).activated) {
-            if (auto package = app.editors().load(id_))
-                app.push(makeInspectScreen(manifest.name, std::move(*package), std::nullopt, nullptr));
+            app.runTask(trf("Opening {}", manifest.name), [&app, id = id_](Progress&) -> std::function<void(App&)> {
+                auto package = app.editors().load(id);
+                if (!package) return [error = package.error()](App& app) { app.showMessage(tr("Error"), error); };
+                return [package = std::move(*package)](App& app) mutable {
+                    const std::string name = package.manifest.name;
+                    app.push(makeInspectScreen(name, std::move(package), std::nullopt, nullptr));
+                };
+            });
         }
         const auto updates = app.catalog().findUpdates({{manifest.id, manifest.version, editor->repoUrl}});
         if (!updates.empty()) {
@@ -372,12 +398,14 @@ class InspectScreen : public Screen {
 public:
     InspectScreen(std::string title, st::EditorPackage package, std::optional<st::EditorPackage> previous,
                   std::function<void(App&)> installAction)
-        : title_(std::move(title)), package_(std::move(package)), previous_(std::move(previous)), install_(std::move(installAction)) {
-        for (std::size_t i = 0; i < package_.files.size(); ++i)
+        : title_(std::move(title)), work_(std::make_shared<Work>()), package_(work_->package), previous_(work_->previous),
+          install_(std::move(installAction)) {
+        work_->package = std::move(package);
+        work_->previous = std::move(previous);
+        for (std::size_t i = 0; i < package_.files.size(); ++i) {
             if (package_.files[i].path == package_.manifest.entry) fileIndex_ = i;
-        for (const auto& file : package_.files)
-            if (file.path.ends_with(".lua"))
-                for (auto finding : st::summarizeScript(file.text())) findings_.push_back({file.path, std::move(finding)});
+            changed_.push_back(previous_ && changedFile(package_.files[i]));
+        }
     }
 
     std::string title() const override { return title_; }
@@ -392,13 +420,17 @@ public:
 
     void draw(App& app) override {
         if (!app.modalOpen()) {
-            if (previous_ && ui::pressed(ui::Button::X)) showDiff_ = !showDiff_;
+            if (previous_ && ui::pressed(ui::Button::X)) {
+                showDiff_ = !showDiff_;
+                scrollReset_ = true;
+            }
             if (install_ && ui::pressed(ui::Button::Plus)) {
                 auto action = install_;
                 action(app);
                 return;
             }
         }
+        if (!work_->summary) startSummary(app);
         drawSummary();
 
         const float listWidth = ImGui::GetFontSize() * 11;
@@ -407,7 +439,7 @@ public:
         if (firstFrame_) ui::cancelFocusRequest();
         for (std::size_t i = 0; i < package_.files.size(); ++i) {
             const auto& file = package_.files[i];
-            const bool changed = previous_ && changedFile(file);
+            const bool changed = changed_[i];
             if (firstFrame_ && i == fileIndex_) {
                 ImGui::SetKeyboardFocusHere();
                 ImGui::SetNavCursorVisible(true);
@@ -425,16 +457,64 @@ public:
         ImGui::BeginChild("##code", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
         scrollWithController();
         const auto& file = package_.files[fileIndex_];
-        if (showDiff_ && previous_) drawDiff(file);
+        if (showDiff_ && previous_) drawDiff(app, file);
         else drawCode(file);
         ImGui::EndChild();
     }
 
 private:
-    struct Finding {
-        std::string file;
-        st::CodeFinding finding;
+    struct Summary {
+        std::size_t writes = 0, modules = 0, data = 0;
     };
+    struct DiffRow {
+        st::DiffKind kind;
+        std::string text;
+    };
+    // Shared with the background jobs, which may outlive the screen. Written on the main thread only.
+    struct Work {
+        st::EditorPackage package;
+        std::optional<st::EditorPackage> previous;
+        std::optional<Summary> summary;
+        std::map<std::string, std::vector<DiffRow>> diffs;  // empty: no changes
+    };
+
+    static constexpr std::size_t kRowBytes = 240;
+
+    void startSummary(App& app) {
+        app.runBackground("inspect", tr("Reading code"), [work = work_]() -> std::function<void(App&)> {
+            auto summary = summarize(work->package);
+            return [work, summary](App&) { work->summary = summary; };
+        });
+    }
+
+    static Summary summarize(const st::EditorPackage& package) {
+        Summary summary;
+        for (const auto& file : package.files) {
+            if (!file.path.ends_with(".lua")) continue;
+            for (const auto& finding : st::summarizeScript(file.text())) {
+                if (finding.kind == st::CodeFinding::Kind::Writes) ++summary.writes;
+                if (finding.kind == st::CodeFinding::Kind::Requires) ++summary.modules;
+                if (finding.kind == st::CodeFinding::Kind::ReadsData) ++summary.data;
+            }
+        }
+        return summary;
+    }
+
+    static std::vector<DiffRow> makeDiff(const Work& work, const std::string& path) {
+        const auto* file = work.package.find(path);
+        const auto* old = work.previous->find(path);
+        if (old && old->content == file->content) return {};
+        std::vector<DiffRow> rows;
+        for (const auto& line : st::diffLines(old ? old->text() : std::string_view{}, file->text())) {
+            if (line.text.size() <= kRowBytes) {
+                rows.push_back({line.kind, line.text});
+                continue;
+            }
+            for (const auto& row : st::layoutCode(line.text, false, kRowBytes))
+                rows.push_back({line.kind, std::string(row.tokens.empty() ? std::string_view{} : row.tokens.front().text)});
+        }
+        return rows;
+    }
 
     bool changedFile(const st::PackageFile& file) const {
         const auto* old = previous_->find(file.path);
@@ -447,16 +527,13 @@ private:
             ImGui::SameLine();
             ui::badge(trf("installed v{}", previous_->manifest.version), ui::color::TextDim);
         }
-        std::size_t writes = 0;
-        std::vector<std::string> modules, data;
-        for (const auto& [file, finding] : findings_) {
-            if (finding.kind == st::CodeFinding::Kind::Writes) ++writes;
-            if (finding.kind == st::CodeFinding::Kind::Requires) modules.push_back(finding.detail);
-            if (finding.kind == st::CodeFinding::Kind::ReadsData) data.push_back(finding.detail);
+        std::string summary = tr("Reading code") + "...";
+        if (work_->summary) {
+            const auto& [writes, modules, data] = *work_->summary;
+            summary = trf("{} files  \xC2\xB7  writes to the save in {} places", package_.files.size(), writes);
+            if (modules) summary += trf("  \xC2\xB7  modules: {}", modules);
+            if (data) summary += trf("  \xC2\xB7  data files: {}", data);
         }
-        std::string summary = trf("{} files  \xC2\xB7  writes to the save in {} places", package_.files.size(), writes);
-        if (!modules.empty()) summary += trf("  \xC2\xB7  modules: {}", modules.size());
-        if (!data.empty()) summary += trf("  \xC2\xB7  data files: {}", data.size());
         ui::dimText(summary);
         if (package_.manifest.gameData)
             ui::wrappedText(tr("Reads game files"), ui::color::Warning);
@@ -465,14 +542,39 @@ private:
 
     void scrollWithController() {
         if (scrollReset_) {
+            ImGui::SetScrollX(0);
             ImGui::SetScrollY(0);
             scrollReset_ = false;
+            rowWidth_ = 0;
         }
         const float page = std::max(ImGui::GetTextLineHeightWithSpacing() * 3, ImGui::GetWindowHeight() * 0.8f);
-        auto held = [](ImGuiKey a, ImGuiKey b) { return ImGui::IsKeyPressed(a, true) || ImGui::IsKeyPressed(b, true); };
         if (ImGui::GetIO().WantTextInput) return;
-        if (held(ImGuiKey_GamepadRStickDown, ImGuiKey_PageDown) || ui::pressed(ui::Button::R, true)) ImGui::SetScrollY(ImGui::GetScrollY() + page);
-        if (held(ImGuiKey_GamepadRStickUp, ImGuiKey_PageUp) || ui::pressed(ui::Button::L, true)) ImGui::SetScrollY(ImGui::GetScrollY() - page);
+        ui::scrollWithRightStick();
+        if (ImGui::IsKeyPressed(ImGuiKey_PageDown, true) || ui::pressed(ui::Button::R, true)) ImGui::SetScrollY(ImGui::GetScrollY() + page);
+        if (ImGui::IsKeyPressed(ImGuiKey_PageUp, true) || ui::pressed(ui::Button::L, true)) ImGui::SetScrollY(ImGui::GetScrollY() - page);
+    }
+
+    // The widest row seen so far sets the scroll width.
+    template <typename DrawRow>
+    void drawRows(std::size_t count, DrawRow drawRow) {
+        const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(count), lineHeight);
+        while (clipper.Step()) {
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                const ImVec2 position = ImGui::GetCursorScreenPos();
+                rowWidth_ = std::max(rowWidth_, drawRow(static_cast<std::size_t>(i), position, lineHeight));
+                ImGui::Dummy(ImVec2(rowWidth_, lineHeight));
+            }
+        }
+    }
+
+    static void addText(ImVec2 position, ImU32 color, std::string_view text) {
+        ImGui::GetWindowDrawList()->AddText(position, color, text.data(), text.data() + text.size());
+    }
+
+    static float textWidth(std::string_view text) {
+        return ImGui::CalcTextSize(text.data(), text.data() + text.size()).x;
     }
 
     void drawCode(const st::PackageFile& file) {
@@ -480,65 +582,57 @@ private:
             ui::dimText(trf("Binary file, {}", ui::formatSize(file.content.size())));
             return;
         }
-        const auto lines = st::splitLines(file.text());
-        const bool lua = file.path.ends_with(".lua");
-        st::LuaHighlighter highlighter;
+        if (laidOut_ != &file) {
+            rows_ = st::layoutCode(file.text(), file.path.ends_with(".lua"), kRowBytes);
+            laidOut_ = &file;
+        }
         const float numberWidth = ImGui::CalcTextSize("0000").x;
-        auto* draw = ImGui::GetWindowDrawList();
-        const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
-        std::vector<std::vector<st::Token>> tokens;
-        if (lua) {
-            tokens.reserve(lines.size());
-            for (const auto& line : lines) tokens.push_back(highlighter.line(line));
-        }
-        ImGuiListClipper clipper;
-        clipper.Begin(static_cast<int>(lines.size()), lineHeight);
-        while (clipper.Step()) {
-            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-                ImVec2 position = ImGui::GetCursorScreenPos();
-                const auto number = std::to_string(i + 1);
-                draw->AddText(ImVec2(position.x + numberWidth - ImGui::CalcTextSize(number.c_str()).x, position.y), ui::color::TextDim,
-                              number.c_str());
-                float x = position.x + numberWidth + ImGui::GetFontSize();
-                if (lua) {
-                    for (const auto& token : tokens[static_cast<std::size_t>(i)]) {
-                        const std::string text(token.text);
-                        draw->AddText(ImVec2(x, position.y), tokenColor(token.kind), text.c_str());
-                        x += ImGui::CalcTextSize(text.c_str()).x;
-                    }
-                } else {
-                    draw->AddText(ImVec2(x, position.y), ui::color::Text, lines[static_cast<std::size_t>(i)].c_str());
-                    x += ImGui::CalcTextSize(lines[static_cast<std::size_t>(i)].c_str()).x;
-                }
-                ImGui::Dummy(ImVec2(x - position.x, lineHeight));
+        drawRows(rows_.size(), [&](std::size_t i, ImVec2 position, float) {
+            const auto& row = rows_[i];
+            if (row.number) {
+                const auto number = std::to_string(row.number);
+                addText(ImVec2(position.x + numberWidth - textWidth(number), position.y), ui::color::TextDim, number);
             }
-        }
+            float x = position.x + numberWidth + ImGui::GetFontSize();
+            for (const auto& token : row.tokens) {
+                addText(ImVec2(x, position.y), tokenColor(token.kind), token.text);
+                x += textWidth(token.text);
+            }
+            return x - position.x;
+        });
     }
 
-    void drawDiff(const st::PackageFile& file) {
-        const auto* old = previous_->find(file.path);
-        const auto diff = st::diffLines(old ? old->text() : std::string_view{}, file.text());
-        const bool anyChange = std::ranges::any_of(diff, [](const st::DiffLine& l) { return l.kind != st::DiffKind::Same; });
-        if (!anyChange) {
+    void drawDiff(App& app, const st::PackageFile& file) {
+        const auto found = work_->diffs.find(file.path);
+        if (found == work_->diffs.end()) {
+            // One at a time. A file picked meanwhile starts after the running one.
+            app.runBackground("diff", tr("Comparing"), [work = work_, path = file.path]() -> std::function<void(App&)> {
+                auto rows = makeDiff(*work, path);
+                return [work, path, rows = std::move(rows)](App&) mutable { work->diffs[path] = std::move(rows); };
+            });
+            ui::dimText(tr("Comparing") + "...");
+            return;
+        }
+        const auto& rows = found->second;
+        if (rows.empty()) {
             ui::dimText(tr("No changes in this file."));
             return;
         }
         auto* draw = ImGui::GetWindowDrawList();
-        const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
-        for (const auto& line : diff) {
-            const ImVec2 position = ImGui::GetCursorScreenPos();
+        drawRows(rows.size(), [&](std::size_t i, ImVec2 position, float lineHeight) {
+            const auto& line = rows[i];
             const char* marker = line.kind == st::DiffKind::Added ? "+" : line.kind == st::DiffKind::Removed ? "-" : " ";
             const ImU32 tint = line.kind == st::DiffKind::Added     ? ui::color::Success
                                : line.kind == st::DiffKind::Removed ? ui::color::Danger
                                                                     : ui::color::TextDim;
             if (line.kind != st::DiffKind::Same)
-                draw->AddRectFilled(position, ImVec2(position.x + ImGui::GetContentRegionAvail().x, position.y + lineHeight),
+                draw->AddRectFilled(position, ImVec2(position.x + std::max(rowWidth_, ImGui::GetContentRegionAvail().x), position.y + lineHeight),
                                     (tint & 0x00FFFFFF) | (0x30u << 24));
-            draw->AddText(position, tint, marker);
-            draw->AddText(ImVec2(position.x + ImGui::GetFontSize(), position.y), line.kind == st::DiffKind::Same ? ui::color::TextDim : ui::color::Text,
-                          line.text.c_str());
-            ImGui::Dummy(ImVec2(ImGui::GetFontSize() + ImGui::CalcTextSize(line.text.c_str()).x, lineHeight));
-        }
+            addText(position, tint, marker);
+            addText(ImVec2(position.x + ImGui::GetFontSize(), position.y), line.kind == st::DiffKind::Same ? ui::color::TextDim : ui::color::Text,
+                    line.text);
+            return ImGui::GetFontSize() + textWidth(line.text);
+        });
     }
 
     static ImU32 tokenColor(st::TokenKind kind) {
@@ -554,10 +648,14 @@ private:
     }
 
     std::string title_;
-    st::EditorPackage package_;
-    std::optional<st::EditorPackage> previous_;
+    std::shared_ptr<Work> work_;
+    const st::EditorPackage& package_;
+    const std::optional<st::EditorPackage>& previous_;
     std::function<void(App&)> install_;
-    std::vector<Finding> findings_;
+    std::vector<bool> changed_;
+    std::vector<st::CodeRow> rows_;
+    const st::PackageFile* laidOut_ = nullptr;
+    float rowWidth_ = 0.0f;
     std::size_t fileIndex_ = 0;
     bool showDiff_ = false;
     bool scrollReset_ = false;
