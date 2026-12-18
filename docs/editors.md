@@ -221,6 +221,7 @@ Encodings: `utf8` (default; length in bytes), `utf16` (handle's byte order), `ut
 | `st.map(t)` | Marks `t` so option lists use its keys as values. Returns `t`. |
 | `st.options(map)` | `{ {value =, label =}, ... }` sorted by value. |
 | `st.game_data.read(path[, optional])` | Game file (`"game_data": true`). Missing: error, or nil when `optional`. Max 32 MB. |
+| `st.game_data.read(path, {offset = o, length = n, optional = b})` | Only that part, for files of any size. Stops at the end of the file. |
 | `st.game_data.list([dir])` | `{ {name =, size =, directory =}, ... }` |
 | `print(...)`, `st.log(...)` | Editor log (- button). |
 | `st.warn(...)` | Warning in the log. |

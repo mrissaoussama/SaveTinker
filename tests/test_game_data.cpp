@@ -34,6 +34,12 @@ TEST_CASE("directory game data reads and lists files inside its root only") {
     CHECK_THROWS(data.read("items.txt", 4));
     CHECK_THROWS(data.read("../secret.txt", 100));
 
+    CHECK(data.read("items.txt", 5, {7, 5}) == test::bytesOf("Ether"));
+    CHECK(data.read("items.txt", 100, {7}) == test::bytesOf("Ether\n"));
+    CHECK(data.read("items.txt", 100, {11, 50}) == test::bytesOf("r\n"));
+    CHECK(data.read("items.txt", 100, {50, 5}) == st::Bytes{});
+    CHECK_THROWS(data.read("items.txt", 4, {0, 5}));
+
     const auto entries = data.list("");
     REQUIRE(entries.size() == 2);
     CHECK(entries[0].name == "data");
@@ -67,6 +73,10 @@ TEST_CASE("scripts read game files only when the manifest asks for them") {
         CHECK(host.evaluate("return st.game_data.read('names.txt')").value() == "Link");
         CHECK(host.evaluate("return st.game_data.read('nope.txt', true)").value() == "nil");
         CHECK(host.evaluate("local l = st.game_data.list() return l[1].name .. l[1].size").value() == "names.txt4");
+        CHECK(host.evaluate("return st.game_data.read('names.txt', {offset = 1, length = 2})").value() == "in");
+        CHECK(host.evaluate("return st.game_data.read('nope.txt', {offset = 1, optional = true})").value() == "nil");
+        CHECK_FALSE(host.evaluate("return st.game_data.read('names.txt', {offset = -1})").has_value());
+        CHECK_FALSE(host.evaluate("return st.game_data.read('nope.txt', {length = 2})").has_value());
         CHECK(opened == 1);
         auto missing = host.evaluate("return st.game_data.read('nope.txt')");
         REQUIRE_FALSE(missing.has_value());

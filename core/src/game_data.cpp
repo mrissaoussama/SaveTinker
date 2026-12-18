@@ -20,16 +20,18 @@ std::optional<fs::path> DirectoryGameData::resolve(const std::string& path) cons
     return root_ / relative;
 }
 
-std::optional<Bytes> DirectoryGameData::read(const std::string& path, std::uint64_t maxSize) {
+std::optional<Bytes> DirectoryGameData::read(const std::string& path, std::uint64_t maxSize, FileRange range) {
     const auto target = resolve(path);
     if (!target) throw std::invalid_argument("invalid game data path: " + path);
     std::ifstream stream(*target, std::ios::binary | std::ios::ate);
     if (!stream) return std::nullopt;
     const auto size = static_cast<std::uint64_t>(stream.tellg());
-    if (size > maxSize) throw std::runtime_error("game file is too large: " + path);
-    Bytes content(static_cast<std::size_t>(size));
-    stream.seekg(0);
-    stream.read(reinterpret_cast<char*>(content.data()), static_cast<std::streamsize>(size));
+    const auto offset = std::min(range.offset, size);
+    const auto length = std::min(range.length, size - offset);
+    if (length > maxSize) throw std::runtime_error("game file is too large: " + path);
+    Bytes content(static_cast<std::size_t>(length));
+    stream.seekg(static_cast<std::streamoff>(offset));
+    stream.read(reinterpret_cast<char*>(content.data()), static_cast<std::streamsize>(length));
     if (!stream) throw std::runtime_error("cannot read game file: " + path);
     return content;
 }
@@ -49,9 +51,9 @@ std::vector<GameDataEntry> safeList(GameData& layer, const std::string& director
 
 LayeredGameData::LayeredGameData(std::vector<std::shared_ptr<GameData>> layers) : layers_(std::move(layers)) {}
 
-std::optional<Bytes> LayeredGameData::read(const std::string& path, std::uint64_t maxSize) {
+std::optional<Bytes> LayeredGameData::read(const std::string& path, std::uint64_t maxSize, FileRange range) {
     for (const auto& layer : layers_)
-        if (auto content = layer->read(path, maxSize)) return content;
+        if (auto content = layer->read(path, maxSize, range)) return content;
     return std::nullopt;
 }
 

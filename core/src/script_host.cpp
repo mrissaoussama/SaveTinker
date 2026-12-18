@@ -232,9 +232,25 @@ struct ScriptHost::Impl {
 
     static int gameDataRead(lua_State* L) {
         const std::string path(lua::checkString(L, 1));
-        const bool optional = lua_toboolean(L, 2) != 0;
+        bool optional = lua_toboolean(L, 2) != 0;
+        FileRange range;
+        if (lua_istable(L, 2)) {
+            const auto bound = [L](const char* name, std::uint64_t& value) {
+                if (lua_getfield(L, 2, name) != LUA_TNIL) {
+                    const lua_Integer number = luaL_checkinteger(L, -1);
+                    if (number < 0) luaL_error(L, "%s must be 0 or more", name);
+                    value = static_cast<std::uint64_t>(number);
+                }
+                lua_pop(L, 1);
+            };
+            bound("offset", range.offset);
+            bound("length", range.length);
+            lua_getfield(L, 2, "optional");
+            optional = lua_toboolean(L, -1) != 0;
+            lua_pop(L, 1);
+        }
         auto& self = from(L);
-        const auto content = openGameData(L).read(path, self.limits.memoryBytes / 2);
+        const auto content = openGameData(L).read(path, self.limits.memoryBytes / 2, range);
         if (!content) {
             if (optional) return 0;
             return luaL_error(L, "game file '%s' not found", path.c_str());
