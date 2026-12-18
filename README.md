@@ -42,7 +42,7 @@ Editors: [savetinker-editors](https://github.com/mrissaoussama/savetinker-editor
 
 ## Command line
 
-A cli is shipped in the windows release for testing and simple usage
+A cli is available for testing and simple usage
 
 ```sh
 savetinker-cli validate my-editor/
