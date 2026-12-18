@@ -30,6 +30,8 @@ struct Settings {
     std::string gameSort = "name";
     // Leaves out saves of the console's own programs (Switch title ids below 0100000000010000 or from 8000...).
     bool hideSystemSaves = true;
+    // A game with one save and one editor made for it opens straight into that editor.
+    bool openEditorDirectly = false;
     std::vector<RepoEntry> repos;
     // Folders searched for loose save files (GBA, DS). Empty means the platform defaults.
     std::vector<std::string> saveFolders;

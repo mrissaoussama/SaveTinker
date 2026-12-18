@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1
+
+- Switch 2: game names and icons load (larger icon buffer, compressed title tables).
+- Games missing from the application list are found from their saves.
+- Game screen lists editors made for the game before generic ones.
+- Opening a game no longer jumps into its editor; Settings > Open the only editor directly turns it back on.
+- Unsaved shows in the header next to the status instead of over it.
+- Deleting an editor or backup no longer fails with an I/O error on Switch.
+- Exit shows + on consoles.
+- Lua: `deflate.patch`, and `decompress` with `prefix` or `offset`/`length`, for large compressed saves.
+
 ## 0.5.0
 
 - An editor that does not recognize the save asks before writing (hold to confirm).

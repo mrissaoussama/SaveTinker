@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <nlohmann/json.hpp>
 
 #include "savetinker/compression.hpp"
@@ -97,6 +99,19 @@ int deflateCompressLua(lua_State* L) {
     return 1;
 }
 
+// Last inflated data, keyed by its packed form, so repeated reads and patches of one file skip the inflate.
+struct PatchCache {
+    std::mutex mutex;
+    DeflateFormat format = DeflateFormat::Raw;
+    Bytes packed;
+    Bytes data;
+};
+
+PatchCache& patchCache() {
+    static PatchCache cache;
+    return cache;
+}
+
 template <DeflateFormat Format>
 int deflateDecompressLua(lua_State* L) {
     std::string_view dictionary;
@@ -106,10 +121,104 @@ int deflateDecompressLua(lua_State* L) {
         lua_pop(L, 1);
     }
     if (!dictionary.empty() && Format != DeflateFormat::Raw) return luaL_error(L, "a dictionary needs raw deflate (st.deflate)");
-    auto result = dictionary.empty() ? deflateDecompress(asBytes(checkString(L, 1)), Format, kMaxDecompressedSize)
-                                     : deflateDecompressWithDictionary(asBytes(checkString(L, 1)), asBytes(dictionary),
-                                                                       kMaxDecompressedSize);
-    if (!result) return luaL_error(L, "%s", result.error().c_str());
+    // prefix = n, or offset = o with length = n: only that part reaches the script.
+    lua_Integer offset = 0, length = -1;
+    bool slice = false;
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "prefix");
+        if (!lua_isnil(L, -1)) { length = luaL_checkinteger(L, -1); slice = true; }
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "offset");
+        if (!lua_isnil(L, -1)) { offset = luaL_checkinteger(L, -1); slice = true; }
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "length");
+        if (!lua_isnil(L, -1)) { length = luaL_checkinteger(L, -1); slice = true; }
+        lua_pop(L, 1);
+        if (offset < 0 || length < -1) return luaL_error(L, "offset and length must be 0 or more");
+    }
+    const auto packed = asBytes(checkString(L, 1));
+    if (!dictionary.empty()) {
+        auto result = deflateDecompressWithDictionary(packed, asBytes(dictionary), kMaxDecompressedSize);
+        if (!result) return luaL_error(L, "%s", result.error().c_str());
+        pushBytes(L, *result);
+        return 1;
+    }
+    if (!slice) {
+        auto result = deflateDecompress(packed, Format, kMaxDecompressedSize);
+        if (!result) return luaL_error(L, "%s", result.error().c_str());
+        pushBytes(L, *result);
+        return 1;
+    }
+    auto& cache = patchCache();
+    std::lock_guard lock(cache.mutex);
+    const bool cached = cache.format == Format && cache.packed.size() == packed.size() &&
+                        std::equal(packed.begin(), packed.end(), cache.packed.begin());
+    if (!cached) {
+        auto data = deflateDecompress(packed, Format, kMaxDecompressedSize);
+        if (!data) return luaL_error(L, "%s", data.error().c_str());
+        cache.data = std::move(*data);
+        cache.packed.assign(packed.begin(), packed.end());
+        cache.format = Format;
+    }
+    const auto size = static_cast<lua_Integer>(cache.data.size());
+    const lua_Integer start = std::min(offset, size);
+    const lua_Integer end = length < 0 ? size : std::min(size, start + length);
+    lua_pushlstring(L, reinterpret_cast<const char*>(cache.data.data()) + start, static_cast<std::size_t>(end - start));
+    return 1;
+}
+
+// patch(packed, offset, bytes[, level]) or patch(packed, {{offset, bytes}, ...}[, level]) -> packed
+template <DeflateFormat Format>
+int deflatePatchLua(lua_State* L) {
+    const auto packed = asBytes(checkString(L, 1));
+    std::vector<std::pair<std::uint64_t, ByteView>> edits;
+    int levelIndex = 4;
+    if (lua_istable(L, 2)) {
+        levelIndex = 3;
+        const auto count = static_cast<lua_Integer>(lua_rawlen(L, 2));
+        for (lua_Integer i = 1; i <= count; ++i) {
+            lua_rawgeti(L, 2, i);
+            if (!lua_istable(L, -1)) return luaL_error(L, "edit %d must be {offset, bytes}", static_cast<int>(i));
+            lua_rawgeti(L, -1, 1);
+            lua_rawgeti(L, -2, 2);
+            const lua_Integer offset = luaL_checkinteger(L, -2);
+            if (offset < 0) return luaL_error(L, "edit %d: negative offset", static_cast<int>(i));
+            edits.emplace_back(static_cast<std::uint64_t>(offset), asBytes(checkString(L, -1)));
+            lua_pop(L, 3);
+        }
+    } else {
+        const lua_Integer offset = luaL_checkinteger(L, 2);
+        if (offset < 0) return luaL_error(L, "negative offset");
+        edits.emplace_back(static_cast<std::uint64_t>(offset), asBytes(checkString(L, 3)));
+    }
+    const int level = static_cast<int>(luaL_optinteger(L, levelIndex, 6));
+
+    auto& cache = patchCache();
+    std::lock_guard lock(cache.mutex);
+    const bool cached = cache.format == Format && cache.packed.size() == packed.size() &&
+                        std::equal(packed.begin(), packed.end(), cache.packed.begin());
+    if (!cached) {
+        auto data = deflateDecompress(packed, Format, kMaxDecompressedSize);
+        if (!data) return luaL_error(L, "%s", data.error().c_str());
+        cache.data = std::move(*data);
+        cache.packed.clear();
+    }
+    for (const auto& [offset, bytes] : edits) {
+        if (offset + bytes.size() > cache.data.size()) {
+            cache.packed.clear();
+            return luaL_error(L, "patch at 0x%llX (%d bytes) is past the end (0x%llX)",
+                              static_cast<unsigned long long>(offset), static_cast<int>(bytes.size()),
+                              static_cast<unsigned long long>(cache.data.size()));
+        }
+        std::copy(bytes.begin(), bytes.end(), cache.data.begin() + static_cast<std::ptrdiff_t>(offset));
+    }
+    auto result = deflateCompress(cache.data, Format, level);
+    if (!result) {
+        cache.packed.clear();
+        return luaL_error(L, "%s", result.error().c_str());
+    }
+    cache.format = Format;
+    cache.packed = *result;
     pushBytes(L, *result);
     return 1;
 }
@@ -438,6 +547,8 @@ void registerUtilities(lua_State* L, int stTableIndex) {
         lua_setfield(L, -2, "compress");
         lua_pushcfunction(L, guarded<deflateDecompressLua<Format>>);
         lua_setfield(L, -2, "decompress");
+        lua_pushcfunction(L, guarded<deflatePatchLua<Format>>);
+        lua_setfield(L, -2, "patch");
         lua_setfield(L, stTableIndex, name);
     };
     deflateTable.operator()<DeflateFormat::Raw>("deflate");

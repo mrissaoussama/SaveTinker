@@ -166,7 +166,7 @@ public:
         }
         if (tab_ == Tab::Editors || tab_ == Tab::Repos) hints.push_back({"-", tr("Refresh")});
         if (tab_ == Tab::Repos) hints.push_back({"Y", tr("Add")});
-        hints.push_back({app.system().usesKeyboard() ? "Ctrl+Q" : "+", tr("Exit")});
+        hints.push_back({app.consoleGlyphs() || !app.system().usesKeyboard() ? "+" : "Ctrl+Q", tr("Exit")});
         return hints;
     }
 
@@ -341,10 +341,10 @@ private:
             if (gameRow(app, *row.title, row.installed, row.inRepos)) openGame(app, *row.title);
     }
 
-    // One save and one editor made for the game: straight into the editor (B goes back to the game).
+    // One save and one editor made for the game: straight into the editor, if enabled.
     static void openGame(App& app, const TitleEntry& title) {
         app.push(makeGameScreen(title.info.titleId));
-        if (title.saves.size() != 1) return;
+        if (!app.settings().openEditorDirectly || title.saves.size() != 1) return;
         const auto& info = title.info;
         auto editors = app.editors().forGame(info.platform, info.titleId);
         std::erase_if(editors, [&](const st::InstalledEditorInfo& editor) {
@@ -622,6 +622,16 @@ private:
                 app.reloadTitles();
             }
             ui::toggleSwitch(ImVec2(start.x + width - ImGui::GetFontSize() * 0.6f, start.y), ui::rowHeight(), settings.hideSystemSaves);
+        }
+        {
+            const ImVec2 start = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x;
+            if (ui::row("##opendirect", tr("Open the only editor directly")).activated) {
+                settings.openEditorDirectly = !settings.openEditorDirectly;
+                changed = true;
+            }
+            ui::toggleSwitch(ImVec2(start.x + width - ImGui::GetFontSize() * 0.6f, start.y), ui::rowHeight(),
+                             settings.openEditorDirectly);
         }
         if (ui::row("##backupall", tr("Back up all games..."), "", ui::color::Accent).activated) confirmBackUpEverything(app);
         {

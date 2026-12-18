@@ -42,6 +42,7 @@ public:
     virtual void draw(App& app) = 0;
     virtual std::vector<Hint> hints(const App& app) const = 0;
     virtual bool requestClose(App&) { return true; }
+    virtual bool unsaved() const { return false; }
 
     ImGuiID savedFocus = 0;
 };

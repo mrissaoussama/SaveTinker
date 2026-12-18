@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <switch.h>
 
 #include "savetinker/platform.hpp"
 
@@ -22,6 +23,7 @@ public:
     std::expected<std::shared_ptr<GameData>, std::string> openGameData(const std::string& titleId) override;
 
     bool appletMode() const;
+    std::string scanReport() const override { return report_; }
 
 private:
     struct JournalSizes {
@@ -29,7 +31,11 @@ private:
         std::uint64_t device = 0;
         std::uint64_t cache = 0;
     };
+    bool readControlData(TitleInfo& title, std::uint64_t applicationId, std::uint8_t* buffer, Result& rc);
+
     std::map<std::string, JournalSizes> journalSizes_;
+    std::string report_;
+    Result nsRc_ = 0;
     bool accountReady_ = false;
     bool nsReady_ = false;
     bool pmdmntReady_ = false;

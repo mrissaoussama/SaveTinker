@@ -12,6 +12,7 @@
 
 #include "game_target_json.hpp"
 #include "savetinker/checksum.hpp"
+#include "savetinker/file_util.hpp"
 #include "savetinker/platform.hpp"
 #include "savetinker/version.hpp"
 
@@ -251,8 +252,8 @@ std::expected<InstalledEditorInfo, std::string> EditorStore::install(const Edito
     const fs::path target = root_ / id;
     std::error_code ignored;
     try {
-        fs::remove_all(staging);
-        fs::remove_all(previous);
+        removeTree(staging, ignored);
+        removeTree(previous, ignored);
         for (const auto& file : package.files) {
             if (!isSafePackagePath(file.path)) throw std::runtime_error("unsafe path: " + file.path);
             writeFile(staging / file.path, file.content);
@@ -272,9 +273,9 @@ std::expected<InstalledEditorInfo, std::string> EditorStore::install(const Edito
             if (replacing) fs::rename(previous, target, ignored);
             throw;
         }
-        fs::remove_all(previous, ignored);
+        removeTree(previous, ignored);
     } catch (const std::exception& error) {
-        fs::remove_all(staging, ignored);
+        removeTree(staging, ignored);
         invalidate();
         return std::unexpected(std::string("install failed: ") + error.what());
     }
@@ -288,7 +289,7 @@ std::expected<void, std::string> EditorStore::remove(std::string_view id) {
     const auto editor = find(id);
     if (!editor) return std::unexpected("editor not installed");
     std::error_code error;
-    fs::remove_all(editor->directory, error);
+    removeTree(editor->directory, error);
     invalidate();
     if (error) return std::unexpected("cannot remove: " + error.message());
     return {};

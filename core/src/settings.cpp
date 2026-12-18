@@ -45,6 +45,7 @@ Settings loadSettings(const std::filesystem::path& path, const std::vector<std::
     if (!root.is_object()) return settings;
 
     settings.autoBackup = read(root, "auto_backup", settings.autoBackup);
+    settings.openEditorDirectly = read(root, "open_editor_directly", settings.openEditorDirectly);
     settings.backupsToKeep = std::clamp(read(root, "backups_to_keep", settings.backupsToKeep), 1, 100);
     settings.uiScale = std::clamp(read(root, "ui_scale", settings.uiScale), 0.6f, 2.0f);
     settings.language = read(root, "language", settings.language);
@@ -89,6 +90,7 @@ bool saveSettings(const std::filesystem::path& path, const Settings& settings) {
         locations.push_back({{"path", location.path}, {"name", location.name}, {"platform", location.platform}, {"title_id", location.titleId}});
     const nlohmann::json root = {
         {"auto_backup", settings.autoBackup},
+        {"open_editor_directly", settings.openEditorDirectly},
         {"backups_to_keep", settings.backupsToKeep},
         {"ui_scale", settings.uiScale},
         {"language", settings.language},

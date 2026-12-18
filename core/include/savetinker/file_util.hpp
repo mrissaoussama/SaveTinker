@@ -19,4 +19,7 @@ bool writeFileReplacing(const std::filesystem::path& path, std::span<const std::
 // The whole file in one read, or nothing if it cannot be read. Same reason as above.
 std::vector<std::uint8_t> readWholeFile(const std::filesystem::path& path);
 
+// remove_all that closes each folder listing before deleting: the Switch SD card refuses to delete an open folder.
+std::uintmax_t removeTree(const std::filesystem::path& path, std::error_code& error);
+
 }

@@ -66,4 +66,33 @@ bool writeFileReplacing(const fs::path& path, std::span<const std::uint8_t> data
     return false;
 }
 
+std::uintmax_t removeTree(const fs::path& path, std::error_code& error) {
+    error.clear();
+    const auto status = fs::symlink_status(path, error);
+    if (error) {
+        if (error == std::errc::no_such_file_or_directory) error.clear();
+        return 0;
+    }
+    if (status.type() == fs::file_type::not_found) return 0;
+    std::uintmax_t removed = 0;
+    if (status.type() == fs::file_type::directory) {
+        std::vector<fs::path> children;
+        {
+            fs::directory_iterator it(path, error);
+            if (error) return removed;
+            for (; it != fs::directory_iterator(); it.increment(error)) {
+                if (error) return removed;
+                children.push_back(it->path());
+            }
+            if (error) return removed;
+        }
+        for (const auto& child : children) {
+            removed += removeTree(child, error);
+            if (error) return removed;
+        }
+    }
+    if (!fs::remove(path, error) || error) return removed;
+    return removed + 1;
+}
+
 }

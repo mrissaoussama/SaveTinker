@@ -4,8 +4,10 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <format>
+#include <set>
 #include <stdexcept>
 #include <switch.h>
 
@@ -19,19 +21,20 @@ namespace {
 constexpr const char* kMountName = "stsave";
 
 // [21.0.0+] NACP byte 0x3215 (TitlesDataFormat) = 1 stores the title table as raw deflate: a u16 size, then
-// the compressed NacpLanguageEntry[32], in the 0x3000 bytes that held 16 plain entries. libnx reads only the
-// plain layout, so the first 16 entries are unpacked in place before picking the language. libounce (Switch 2)
-// knows both layouts.
+// the compressed NacpLanguageEntry[32], in the 0x3000 bytes that held 16 plain entries. libnx and libounce read
+// only the plain layout, so the first 16 entries are unpacked in place before picking the language.
 constexpr std::size_t kTitlesDataFormatOffset = 0x3215;
 
-bool unpackTitles([[maybe_unused]] NacpStruct& nacp) {
-#ifdef SAVETINKER_SWITCH2
-    return true;
-#else
+bool unpackTitles(NacpStruct& nacp) {
     auto* raw = reinterpret_cast<std::uint8_t*>(&nacp);
     if (raw[kTitlesDataFormatOffset] != 1) return true;
-    auto* area = reinterpret_cast<std::uint8_t*>(nacp.lang);
-    const std::size_t areaSize = sizeof(nacp.lang);
+#ifdef SAVETINKER_SWITCH2
+    auto& titleTable = nacp.lang_data.lang;
+#else
+    auto& titleTable = nacp.lang;
+#endif
+    auto* area = reinterpret_cast<std::uint8_t*>(titleTable);
+    const std::size_t areaSize = sizeof(titleTable);
     const std::size_t length = area[0] | (area[1] << 8);
     if (length == 0 || length > areaSize - 2) return false;
     const ByteView packed(area + 2, length);
@@ -42,7 +45,6 @@ bool unpackTitles([[maybe_unused]] NacpStruct& nacp) {
     std::memcpy(area, titles->data(), std::min(titles->size(), areaSize));
     raw[kTitlesDataFormatOffset] = 0;
     return true;
-#endif
 }
 constexpr std::uint64_t kFallbackChunkSize = 512 * 1024;
 // BCAT saves have no journal size in the NACP and are small.
@@ -213,7 +215,7 @@ std::string SwitchPlatform::gamePlatform() const {
 
 SwitchPlatform::SwitchPlatform() {
     accountReady_ = R_SUCCEEDED(accountInitialize(AccountServiceType_Administrator));
-    nsReady_ = R_SUCCEEDED(nsInitialize());
+    nsReady_ = R_SUCCEEDED(nsRc_ = nsInitialize());
     pmdmntReady_ = R_SUCCEEDED(pmdmntInitialize());
     pminfoReady_ = R_SUCCEEDED(pminfoInitialize());
 }
@@ -250,35 +252,59 @@ std::vector<UserAccount> SwitchPlatform::users() {
     return accounts;
 }
 
+// Switch 2 games can have icons larger than NsApplicationControlData's 0x20000 bytes; a smaller buffer fails.
+constexpr std::size_t kControlBufferSize = sizeof(NacpStruct) + 0x100000;
+
+bool SwitchPlatform::readControlData(TitleInfo& title, std::uint64_t applicationId, std::uint8_t* buffer, Result& rc) {
+    auto* control = reinterpret_cast<NsApplicationControlData*>(buffer);
+    u64 controlSize = 0;
+    rc = nsGetApplicationControlData(NsApplicationControlSource_Storage, applicationId, control, kControlBufferSize, &controlSize);
+    if (R_FAILED(rc) || controlSize < sizeof(NacpStruct)) return false;
+    NacpLanguageEntry* language = nullptr;
+    if (unpackTitles(control->nacp) && R_SUCCEEDED(nacpGetLanguageEntry(&control->nacp, &language)) && language) {
+        title.name.assign(language->name, strnlen(language->name, sizeof(language->name)));
+        title.publisher.assign(language->author, strnlen(language->author, sizeof(language->author)));
+    }
+    title.displayVersion.assign(control->nacp.display_version,
+                                strnlen(control->nacp.display_version, sizeof(control->nacp.display_version)));
+    const std::size_t end = std::min<std::size_t>(controlSize, kControlBufferSize);
+    if (end > sizeof(NacpStruct)) title.icon.assign(buffer + sizeof(NacpStruct), buffer + end);
+    journalSizes_[title.titleId] = {control->nacp.user_account_save_data_journal_size,
+                                    control->nacp.device_save_data_journal_size,
+                                    control->nacp.cache_storage_journal_size};
+    return true;
+}
+
 std::vector<TitleInfo> SwitchPlatform::titles() {
     std::vector<TitleInfo> result;
-    if (!nsReady_) return result;
-    auto control = std::make_unique<NsApplicationControlData>();
+    report_.clear();
+    if (!nsReady_) nsReady_ = R_SUCCEEDED(nsRc_ = nsInitialize());
+    if (!nsReady_) {
+        report_ = std::format("ns unavailable: {}", formatResult(nsRc_));
+        return result;
+    }
+    std::unique_ptr<std::uint8_t, decltype(&std::free)> control(
+        static_cast<std::uint8_t*>(std::aligned_alloc(0x1000, kControlBufferSize)), &std::free);
+    if (!control) return result;
+    std::set<std::uint64_t> known;
+    int failures = 0;
+    Result lastFailure = 0;
     NsApplicationRecord records[64];
     s32 offset = 0;
+    Result listRc = 0;
     while (true) {
         s32 count = 0;
-        if (R_FAILED(nsListApplicationRecord(records, 64, offset, &count)) || count <= 0) break;
+        listRc = nsListApplicationRecord(records, 64, offset, &count);
+        if (R_FAILED(listRc) || count <= 0) break;
         for (s32 i = 0; i < count; ++i) {
             TitleInfo title;
             title.platform = gamePlatform();
             title.titleId = formatTitleId(records[i].application_id);
             title.recentRank = offset + i;
-            u64 controlSize = 0;
-            if (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, records[i].application_id,
-                                                        control.get(), sizeof(NsApplicationControlData), &controlSize))) {
-                NacpLanguageEntry* language = nullptr;
-                if (unpackTitles(control->nacp) && R_SUCCEEDED(nacpGetLanguageEntry(&control->nacp, &language)) && language) {
-                    title.name.assign(language->name, strnlen(language->name, sizeof(language->name)));
-                    title.publisher.assign(language->author, strnlen(language->author, sizeof(language->author)));
-                }
-                title.displayVersion.assign(control->nacp.display_version,
-                                            strnlen(control->nacp.display_version, sizeof(control->nacp.display_version)));
-                if (controlSize > sizeof(NacpStruct))
-                    title.icon.assign(control->icon, control->icon + (controlSize - sizeof(NacpStruct)));
-                journalSizes_[title.titleId] = {control->nacp.user_account_save_data_journal_size,
-                                                control->nacp.device_save_data_journal_size,
-                                                control->nacp.cache_storage_journal_size};
+            Result rc = 0;
+            if (!readControlData(title, records[i].application_id, control.get(), rc)) {
+                ++failures;
+                lastFailure = rc;
             }
             NsApplicationContentMetaStatus metas[64];
             s32 metaCount = 0;
@@ -287,9 +313,43 @@ std::vector<TitleInfo> SwitchPlatform::titles() {
                     if (metas[m].meta_type == NcmContentMetaType_AddOnContent)
                         title.addOns.push_back(formatTitleId(metas[m].application_id));
             }
+            known.insert(records[i].application_id);
             result.push_back(std::move(title));
         }
         offset += count;
+    }
+    const std::size_t listed = result.size();
+
+    // Saves of games missing from the application list, as Checkpoint finds them.
+    for (const auto space : {FsSaveDataSpaceId_User, FsSaveDataSpaceId_SdUser}) {
+        FsSaveDataInfoReader reader;
+        if (R_FAILED(fsOpenSaveDataInfoReader(&reader, space))) continue;
+        FsSaveDataInfo infos[32];
+        while (true) {
+            s64 count = 0;
+            if (R_FAILED(fsSaveDataInfoReaderRead(&reader, infos, 32, &count)) || count <= 0) break;
+            for (s64 i = 0; i < count; ++i) {
+                const u64 id = infos[i].application_id;
+                if (id == 0 || infos[i].save_data_type == FsSaveDataType_System || !known.insert(id).second) continue;
+                TitleInfo title;
+                title.platform = gamePlatform();
+                title.titleId = formatTitleId(id);
+                Result rc = 0;
+                if (readControlData(title, id, control.get(), rc)) {
+                    result.push_back(std::move(title));
+                } else {
+                    ++failures;
+                    lastFailure = rc;
+                }
+            }
+        }
+        fsSaveDataInfoReaderClose(&reader);
+    }
+
+    if (R_FAILED(listRc) || failures > 0 || result.size() > listed) {
+        report_ = std::format("{} listed, {} from saves", listed, result.size() - listed);
+        if (R_FAILED(listRc)) report_ += ", list " + formatResult(listRc);
+        if (failures > 0) report_ += std::format(", {} without control data ({})", failures, formatResult(lastFailure));
     }
     return result;
 }

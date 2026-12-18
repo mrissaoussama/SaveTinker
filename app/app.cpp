@@ -642,7 +642,11 @@ void App::drawHeader(ImDrawList* draw, ImVec2 origin, float width, float height)
     std::string right = warning.empty() ? "v" SAVETINKER_VERSION : warning;
     if (ftp_ && ftp_->running()) right = "FTP  " + right;
     if (!jobs_.empty()) right = jobs_.front().label + "...  " + right;
-    const float rightWidth = ImGui::CalcTextSize(right.c_str()).x;
+    const std::string unsaved = !screens_.empty() && screens_.back()->unsaved()
+                                    ? std::string(ui::glyph("\xE2\x97\x8F", "*")) + " " + tr("Unsaved") + "  "
+                                    : std::string();
+    const float unsavedWidth = unsaved.empty() ? 0.0f : ImGui::CalcTextSize(unsaved.c_str()).x;
+    const float rightWidth = ImGui::CalcTextSize(right.c_str()).x + unsavedWidth;
 
     // Narrow screens drop the leading path parts first.
     const std::string separator = std::string("  ") + ui::glyph("\xE2\x80\xBA", ">") + "  ";
@@ -657,7 +661,9 @@ void App::drawHeader(ImDrawList* draw, ImVec2 origin, float width, float height)
         ++first;
     }
     ui::drawScrollingText(draw, path, ImVec2(left, textY), std::max(0.0f, room), origin.y, origin.y + height, ui::color::TextDim, false);
-    draw->AddText(ImVec2(origin.x + width - rightWidth, textY), warning.empty() ? ui::color::TextDim : ui::color::Warning, right.c_str());
+    if (!unsaved.empty()) draw->AddText(ImVec2(origin.x + width - rightWidth, textY), ui::color::Modified, unsaved.c_str());
+    draw->AddText(ImVec2(origin.x + width - rightWidth + unsavedWidth, textY), warning.empty() ? ui::color::TextDim : ui::color::Warning,
+                  right.c_str());
     draw->AddLine(ImVec2(origin.x, origin.y + height), ImVec2(origin.x + width, origin.y + height), IM_COL32(60, 66, 80, 255));
 }
 

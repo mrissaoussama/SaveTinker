@@ -130,6 +130,7 @@ public:
     }
 
     std::string title() const override { return editor_.manifest.name; }
+    bool unsaved() const override { return document_ && document_->isDirty(); }
 
     std::vector<Hint> hints(const App&) const override {
         if (!session_) return {{"B", tr("Back")}};
@@ -842,13 +843,6 @@ private:
                 ui::drawScrollingText(draw, focusedHelp_, ImVec2(at.x, top + (line - ImGui::GetFontSize()) * 0.5f), width, top, top + line,
                                       ui::color::TextDim, true);
             }
-        }
-        if (document_ && document_->isDirty()) {
-            auto* draw = ImGui::GetForegroundDrawList();
-            const std::string label = std::string(ui::glyph("\xE2\x97\x8F", "*")) + " " + tr("Unsaved");
-            const char* text = label.c_str();
-            const float width = ImGui::CalcTextSize(text).x;
-            draw->AddText(ImVec2(ImGui::GetIO().DisplaySize.x * 0.5f - width * 0.5f, ImGui::GetFontSize() * 0.5f), ui::color::Modified, text);
         }
     }
 

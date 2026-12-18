@@ -78,7 +78,12 @@ public:
                         ? trf("draft, {} fields", editorDraft(app, titleId_).fields.size()) : "").activated)
             app.push(makeDraftScreen(titleId_));
 
-        const auto matches = app.catalog().findEditors(entry->info.platform, titleId_, entry->info.displayVersion);
+        auto matches = app.catalog().findEditors(entry->info.platform, titleId_, entry->info.displayVersion);
+        // Game-specific editors before generic ones.
+        std::ranges::stable_partition(matches, [&](const auto& match) {
+            const auto* game = match.editor->findGame(entry->info.platform, titleId_);
+            return game && !game->generic();
+        });
         if (!matches.empty()) {
             ui::sectionTitle(tr("In your repositories"));
             for (const auto& match : matches) {

@@ -213,6 +213,8 @@ Encodings: `utf8` (default; length in bytes), `utf16` (handle's byte order), `ut
 | `st.hash.murmur3(data[, seed = 0])` | Integer, 32-bit. |
 | `st.hash.md5/sha1/sha256(data)`, `.hmac_sha1/hmac_sha256(key, data)` | Raw bytes (`st.hex` for text). |
 | `st.zlib`, `st.deflate`, `st.gzip`: `.compress(data[, level = 6])`, `.decompress(data)` | `st.deflate.decompress(data, {dictionary = d})` for preset dictionaries. |
+| `.decompress(data, {prefix = n})`, `.decompress(data, {offset = o, length = n})` | Only that part of the inflated data, for saves larger than the script memory limit. |
+| `.patch(packed, offset, bytes[, level = 6])`, `.patch(packed, {{offset, bytes}, ...}[, level])` → packed | Inflates, writes each piece and deflates again, outside the script's memory. The last result stays inflated, so patching it again skips the inflate. |
 | `st.zstd.compress(data[, level = 3])`, `.decompress(data[, {dict, ...}])` | |
 | `st.crypto.aes_encrypt/aes_decrypt(mode, key, data[, iv])` | `ecb`, `cbc`, `ctr`. No padding. |
 | `st.crypto.aes_cmac(key, data)`, `st.crypto.xor(data, key)` | Raw bytes. |

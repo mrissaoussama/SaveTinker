@@ -9,6 +9,10 @@
 #include "savetinker/checksum.hpp"
 
 namespace st {
+std::uintmax_t removeTree(const std::filesystem::path& path, std::error_code& error);
+}
+
+namespace st {
 
 namespace fs = std::filesystem;
 
@@ -121,7 +125,7 @@ std::expected<BackupRecord, std::string> BackupManager::create(SaveMount& mount,
         if (auto valid = verify(*stored); !valid) throw std::runtime_error(valid.error());
     } catch (const std::exception& error) {
         std::error_code ignored;
-        if (!directory.empty()) fs::remove_all(directory, ignored);
+        if (!directory.empty()) st::removeTree(directory, ignored);
         return std::unexpected(std::string("backup failed: ") + error.what());
     }
     return record;
@@ -300,7 +304,7 @@ std::expected<void, std::string> BackupManager::writeOver(const std::vector<std:
 
 bool BackupManager::remove(const BackupRecord& record) const {
     std::error_code error;
-    return fs::remove_all(record.directory, error) > 0;
+    return st::removeTree(record.directory, error) > 0;
 }
 
 std::size_t BackupManager::prune(const std::string& titleId, const std::string& slot, std::size_t keep,
