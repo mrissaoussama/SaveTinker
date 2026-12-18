@@ -5,7 +5,7 @@ or by hand.
 
 ## Features
 
-- Backup before the first write; restore, export, and import from a folder.
+- Backup, restore, export, and import from a folder.
 - Switch and Switch 2 game saves, including Switch games on Switch 2.
 - 3DS game saves, extra data, DSiWare and DS cartridges.
 - GBA and DS save files, linked to a ROM with the same name.
@@ -15,9 +15,14 @@ or by hand.
 - Built-in editor creator: use a hex editor to create simple editors.
 Editors: [savetinker-editors](https://github.com/mrissaoussama/savetinker-editors) (included by default).
 
+
 ## Docs
 
-[docs/editors.md](docs/editors.md), [savetinker-editor-template](https://github.com/mrissaoussama/savetinker-editor-template).
+[docs/editors.md](docs/editors.md)
+
+## Template
+
+[savetinker-editor-template](https://github.com/mrissaoussama/savetinker-editor-template)
 
 ## Screenshots
 
