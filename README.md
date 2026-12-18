@@ -13,8 +13,10 @@ or by hand.
 - Editor repositories: add one by URL, install and update editors in the app.
 - FTP server: share the SD card, the editors folder and the saves with a PC on the same network.
 - Built-in editor creator: use a hex editor to create simple editors.
-Editors: [savetinker-editors](https://github.com/mrissaoussama/savetinker-editors) (included by default).
 
+## Editors
+
+[savetinker-editors](https://github.com/mrissaoussama/savetinker-editors) (included by default)
 
 ## Docs
 
