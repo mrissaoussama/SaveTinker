@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0
+
+- Editors: the tab also lists editors the repositories offer that are not installed, with their status.
+- Editors: Y changes the order: by status, by name, or this console first. The choice is kept.
+- Editors: Update all installs every available editor update in turn and reports how many succeeded or failed.
+- Editor updates go straight to the newest version in the repository instead of the next one up.
+- Installing an editor removes other folders that hold an older copy of the same editor, which made it look stuck on
+  the old version. When copies remain, the newest is used.
+
 ## 0.6.0
 
 - Reviewing an editor with large data files no longer slows the screen down, which also lost button presses
