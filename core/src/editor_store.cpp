@@ -68,6 +68,32 @@ void writeFile(const fs::path& path, ByteView data) {
     if (!stream) throw std::runtime_error("cannot write " + path.string());
 }
 
+// Delete every folder directly under root whose manifest carries this id, except keep, and only when its own
+// version is not newer than keepVersion. Used after an install to clear stale copies of the same id that sit
+// under a different folder name (such as a dev build pushed over FTP).
+void pruneSameId(const fs::path& root, std::string_view id, const fs::path& keep, std::string_view keepVersion) {
+    const auto ceiling = Version::parse(keepVersion);
+    std::error_code error;
+    if (!fs::is_directory(root, error)) return;
+    for (const auto& entry : fs::directory_iterator(root, error)) {
+        std::error_code ignored;
+        if (!entry.is_directory(ignored)) continue;
+        if (fs::equivalent(entry.path(), keep, ignored)) continue;
+        const auto name = entry.path().filename().string();
+        if (name.starts_with('_') || name.starts_with('.')) continue;
+        try {
+            const auto bytes = readFile(entry.path() / "manifest.json");
+            const auto manifest = parseManifest(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+            if (!manifest || manifest->id != id) continue;
+            const auto theirs = Version::parse(manifest->version);
+            if (ceiling && theirs && *theirs > *ceiling) continue;  // keep a strictly newer local build
+            removeTree(entry.path(), ignored);
+        } catch (...) {
+            // A folder without a readable manifest is not one of ours; leave it be.
+        }
+    }
+}
+
 std::string stripCommonFolder(std::vector<PackageFile>& files) {
     if (files.empty()) return {};
     const auto slash = files.front().path.find('/');
@@ -218,6 +244,17 @@ std::vector<InstalledEditorInfo> EditorStore::scan(std::vector<BrokenEditor>* br
             if (broken) broken->push_back({entry.path(), failure.what()});
         }
     }
+    // Two folders can carry the same id (for example a dev copy under a different name). Show one per id:
+    // the newest version, and on a tie the folder whose name matches the id. The rest are hidden.
+    std::ranges::stable_sort(editors, [](const InstalledEditorInfo& a, const InstalledEditorInfo& b) {
+        if (a.manifest.id != b.manifest.id) return a.manifest.id < b.manifest.id;
+        const auto va = Version::parse(a.manifest.version), vb = Version::parse(b.manifest.version);
+        if (va && vb && !(*va == *vb)) return *va > *vb;
+        const bool ca = a.directory.filename() == a.manifest.id, cb = b.directory.filename() == b.manifest.id;
+        return ca && !cb;
+    });
+    const auto extra = std::ranges::unique(editors, {}, [](const InstalledEditorInfo& e) { return e.manifest.id; });
+    editors.erase(extra.begin(), extra.end());
     std::ranges::sort(editors, {}, [](const InstalledEditorInfo& e) { return e.manifest.name; });
     return editors;
 }
@@ -289,6 +326,10 @@ std::expected<InstalledEditorInfo, std::string> EditorStore::install(const Edito
             throw;
         }
         removeTree(previous, ignored);
+        // Remove any other folder that carries the same id (for example a dev build copied in by hand under a
+        // different folder name), so the freshly installed copy is the only one with this id and updates take.
+        // A folder whose own version is newer is left alone, so an in-progress local build is not thrown away.
+        pruneSameId(root_, id, target, package.manifest.version);
     } catch (const std::exception& error) {
         removeTree(staging, ignored);
         invalidate();

@@ -28,6 +28,8 @@ struct Settings {
     std::string skippedVersion;
     // Games tab order: name, recent, editors, saves or title_id.
     std::string gameSort = "name";
+    // Editors tab order: status (updatable, then available, then installed), name, or console.
+    std::string editorSort = "status";
     // Leaves out saves of the console's own programs (Switch title ids below 0100000000010000 or from 8000...).
     bool hideSystemSaves = true;
     // A game with one save and one editor made for it opens straight into that editor.

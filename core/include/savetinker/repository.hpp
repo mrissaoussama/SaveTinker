@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "savetinker/manifest.hpp"
+#include "savetinker/version.hpp"
 
 namespace st {
 

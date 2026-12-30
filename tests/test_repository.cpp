@@ -117,3 +117,17 @@ TEST_CASE("reports updates only from the repo an editor came from") {
     CHECK(updates[0].editor->version == "1.2.0");
     CHECK(updates[0].installedVersion == "1.1.0");
 }
+
+TEST_CASE("when a repo lists several versions of an id, the update is the newest") {
+    const auto index = st::parseRepoIndex(R"({"name":"r","editors":[
+        {"id":"a","name":"A","version":"1.1.0","games":[{"platform":"switch","title_id":"0100ABCD00000000"}],"download":"a-1.1.0.zip"},
+        {"id":"a","name":"A","version":"1.3.0","games":[{"platform":"switch","title_id":"0100ABCD00000000"}],"download":"a-1.3.0.zip"},
+        {"id":"a","name":"A","version":"1.2.0","games":[{"platform":"switch","title_id":"0100ABCD00000000"}],"download":"a-1.2.0.zip"}
+    ]})", "https://r.example/index.json");
+    REQUIRE(index.has_value());
+    st::RepoCatalog catalog;
+    catalog.setRepo({"https://r.example/index.json", true, *index});
+    const auto updates = catalog.findUpdates({{"a", "1.0.0", "https://r.example/index.json"}});
+    REQUIRE(updates.size() == 1);
+    CHECK(updates[0].editor->version == "1.3.0");
+}

@@ -160,15 +160,21 @@ std::vector<EditorUpdate> RepoCatalog::findUpdates(const std::vector<InstalledEd
     for (const auto& local : installed) {
         const auto localVersion = Version::parse(local.version);
         if (!localVersion) continue;
+        // A repository may list several versions of the same editor; offer only the newest.
+        EditorUpdate best;
+        std::optional<Version> bestVersion;
         for (const auto& repo : repos_) {
             if (!repo.enabled || repo.url != local.repoUrl) continue;
             for (const auto& editor : repo.index.editors) {
                 if (editor.id != local.id) continue;
                 const auto remoteVersion = Version::parse(editor.version);
-                if (remoteVersion && *remoteVersion > *localVersion)
-                    updates.push_back({&repo, &editor, local.version});
+                if (!remoteVersion || *remoteVersion <= *localVersion) continue;
+                if (bestVersion && *remoteVersion <= *bestVersion) continue;
+                best = {&repo, &editor, local.version};
+                bestVersion = remoteVersion;
             }
         }
+        if (best.editor) updates.push_back(best);
     }
     return updates;
 }

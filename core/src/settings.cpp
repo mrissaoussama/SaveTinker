@@ -52,6 +52,7 @@ Settings loadSettings(const std::filesystem::path& path, const std::vector<std::
     settings.checkUpdatesOnStart = read(root, "check_updates_on_start", settings.checkUpdatesOnStart);
     settings.skippedVersion = read(root, "skipped_version", settings.skippedVersion);
     settings.gameSort = read(root, "game_sort", settings.gameSort);
+    settings.editorSort = read(root, "editor_sort", settings.editorSort);
     settings.hideSystemSaves = read(root, "hide_system_saves", settings.hideSystemSaves);
     settings.ftpShareSd = read(root, "ftp_share_sd", settings.ftpShareSd);
     settings.ftpShareEditors = read(root, "ftp_share_editors", settings.ftpShareEditors);
@@ -97,6 +98,7 @@ bool saveSettings(const std::filesystem::path& path, const Settings& settings) {
         {"check_updates_on_start", settings.checkUpdatesOnStart},
         {"skipped_version", settings.skippedVersion},
         {"game_sort", settings.gameSort},
+        {"editor_sort", settings.editorSort},
         {"hide_system_saves", settings.hideSystemSaves},
         {"ftp_share_sd", settings.ftpShareSd},
         {"ftp_share_editors", settings.ftpShareEditors},

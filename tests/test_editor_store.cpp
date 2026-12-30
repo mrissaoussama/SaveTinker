@@ -98,3 +98,47 @@ TEST_CASE("broken editors are reported separately") {
     REQUIRE(broken.size() == 1);
     CHECK(broken[0].directory.filename() == "broken");
 }
+
+TEST_CASE("installing prunes an older same-id copy under a different folder name") {
+    test::TempDir dir;
+    const auto root = dir.path() / "editors";
+    // A dev build copied in by hand under its own folder name, carrying the same id but an older version.
+    const std::string older = R"({"id":"author.game","name":"Game","version":"1.0.0",
+      "games":[{"platform":"switch","title_id":"0100ABCD00000000"}]})";
+    test::writeFile(root / "hand-copy/manifest.json", older);
+    test::writeFile(root / "hand-copy/main.lua", "function detect() return true end");
+
+    st::EditorStore store(root);
+    // Shown once (deduped by id) before any install.
+    REQUIRE(store.list().size() == 1);
+    CHECK(store.list().at(0).manifest.version == "1.0.0");
+
+    auto package = st::openPackage(st::writeZip(editorFiles()));  // version 1.2.0
+    REQUIRE(package.has_value());
+    REQUIRE(store.install(*package, "https://repo.example/index.json", "abc").has_value());
+
+    CHECK(store.list().size() == 1);
+    CHECK(store.find("author.game")->manifest.version == "1.2.0");
+    CHECK(std::filesystem::exists(root / "author.game"));
+    CHECK_FALSE(std::filesystem::exists(root / "hand-copy"));  // the older copy is gone
+}
+
+TEST_CASE("installing keeps a strictly newer same-id copy and shows it") {
+    test::TempDir dir;
+    const auto root = dir.path() / "editors";
+    const std::string newer = R"({"id":"author.game","name":"Game","version":"2.0.0",
+      "games":[{"platform":"switch","title_id":"0100ABCD00000000"}]})";
+    test::writeFile(root / "wip/manifest.json", newer);
+    test::writeFile(root / "wip/main.lua", "function detect() return true end");
+
+    st::EditorStore store(root);
+    auto package = st::openPackage(st::writeZip(editorFiles()));  // version 1.2.0
+    REQUIRE(package.has_value());
+    REQUIRE(store.install(*package, "https://repo.example/index.json", "abc").has_value());
+
+    // The newer local build survives and wins the dedupe; both folders still exist on disk.
+    CHECK(std::filesystem::exists(root / "wip"));
+    CHECK(std::filesystem::exists(root / "author.game"));
+    REQUIRE(store.list().size() == 1);
+    CHECK(store.find("author.game")->manifest.version == "2.0.0");
+}

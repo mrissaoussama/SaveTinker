@@ -1,11 +1,14 @@
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <set>
 #include <format>
 
 #include "app.hpp"
 #include "ftp_service.hpp"
 #include "i18n.hpp"
+#include "savetinker/checksum.hpp"
+#include "savetinker/editor_store.hpp"
 #include "savetinker/file_saves.hpp"
 #include "savetinker/manifest.hpp"
 #include "savetinker/version.hpp"
@@ -156,6 +159,105 @@ bool gameRow(App& app, const TitleEntry& title, std::size_t installedEditors, st
     return result.activated;
 }
 
+// Editors tab: installed editors plus editors offered by the repositories but not installed.
+enum class EditorStatus { Updatable, Installable, Installed };
+
+struct EditorRow {
+    std::string id;
+    std::string name;
+    std::string platformsLabel;
+    std::string version;        // installed version, or the offered version when only in a repo
+    std::string updateVersion;  // the newer version offered, when Updatable
+    std::string repoUrl;        // where an install or update comes from
+    EditorStatus status = EditorStatus::Installed;
+    bool library = false;
+    bool generic = false;
+    int consoleRank = 2;
+    std::set<std::string> platformIds;
+    std::string search;  // lowercased name, id and game names/ids
+};
+
+struct EditorSort {
+    const char* id;
+    const char* label;
+};
+constexpr EditorSort kEditorSorts[] = {
+    {"status", tr_noop("Updatable first")},
+    {"name", tr_noop("Name")},
+    {"console", tr_noop("This console first")},
+};
+
+std::size_t editorSortIndex(const std::string& id) {
+    for (std::size_t i = 0; i < std::size(kEditorSorts); ++i)
+        if (id == kEditorSorts[i].id) return i;
+    return 0;
+}
+
+// 0 = made for this console, 1 = a related console (Switch 2 plays Switch, 3DS plays DS) or any console,
+// 2 = another console. An editor is ranked by its closest platform.
+int platformRank(std::string_view current, std::string_view p) {
+    using namespace st::platforms;
+    if (p == current) return 0;
+    if (p == st::kAnyTitle) return 1;
+    if ((current == Switch2 && p == Switch) || (current == Switch && p == Switch2)) return 1;
+    if ((current == N3ds && p == Nds) || (current == Nds && p == N3ds)) return 1;
+    return 2;
+}
+
+int consoleRank(std::string_view current, const std::set<std::string>& platformIds) {
+    int best = 3;
+    for (const auto& p : platformIds) best = std::min(best, platformRank(current, p));
+    return best;
+}
+
+std::string platformsLabelOf(const std::set<std::string>& platformIds, bool library) {
+    if (library) return tr("Library");
+    std::string label;
+    for (const auto& p : platformIds)
+        if (label.find(st::platformDisplayName(p)) == std::string::npos)
+            label += (label.empty() ? "" : ", ") + st::platformDisplayName(p);
+    return label;
+}
+
+// One editor to install, carried by value so a repository refresh cannot dangle the pointers.
+struct UpdateItem {
+    std::string repoUrl;
+    st::RepoEditorEntry entry;
+};
+
+// Updates run one after another on the task thread; the toast at the end reports the tally.
+void updateNext(App& app, std::vector<UpdateItem> items, std::size_t index, int done, int failed) {
+    if (index >= items.size()) {
+        if (failed) app.toast(trf("Updated {}, {} failed", done, failed));
+        else if (done == 1) app.toast(tr("1 editor updated"));
+        else app.toast(trf("{} editors updated", done));
+        return;
+    }
+    const auto item = items[index];
+    app.runTask(trf("Updating {}", item.entry.name),
+                [&app, item, items = std::move(items), index, done, failed](Progress& progress) mutable -> std::function<void(App&)> {
+        bool ok = false;
+        auto bytes = app.repoManager().downloadEditor(item.entry, [&progress](std::uint64_t got, std::uint64_t total) {
+            progress.done = got;
+            progress.total = total;
+        });
+        if (!bytes) {
+            app.log("install", std::format("{} v{}: {}", item.entry.id, item.entry.version, bytes.error()));
+        } else if (auto package = st::openPackage(*bytes); !package || package->manifest.id != item.entry.id) {
+            app.log("install", std::format("{} v{}: package does not match the repository", item.entry.id, item.entry.version));
+        } else {
+            const auto hash = st::toHex(st::sha256(*bytes));
+            auto installed = app.editors().install(*package, item.repoUrl, hash);
+            ok = installed.has_value();
+            app.log("install", ok ? std::format("{} v{}: updated", item.entry.id, item.entry.version)
+                                  : std::format("{} v{}: {}", item.entry.id, item.entry.version, installed.error()));
+        }
+        return [items = std::move(items), index, done, failed, ok](App& app) mutable {
+            updateNext(app, std::move(items), index + 1, done + (ok ? 1 : 0), failed + (ok ? 0 : 1));
+        };
+    });
+}
+
 class MainScreen : public Screen {
 public:
     std::string title() const override { return tr(kTabNames[static_cast<int>(tab_)]); }
@@ -168,6 +270,8 @@ public:
             hints.push_back({"Y", trf("Sort: {}", trc(kGameSorts[gameSortIndex(app.settings().gameSort)].label))});
             hints.push_back({"-", tr("Reload")});
         }
+        if (tab_ == Tab::Editors)
+            hints.push_back({"Y", trf("Sort: {}", trc(kEditorSorts[editorSortIndex(app.settings().editorSort)].label))});
         if (tab_ == Tab::Editors || tab_ == Tab::Repos) hints.push_back({"-", tr("Refresh")});
         if (tab_ == Tab::Repos) hints.push_back({"Y", tr("Add")});
         hints.push_back({app.consoleGlyphs() || !app.system().usesKeyboard() ? "+" : "Ctrl+Q", tr("Exit")});
@@ -369,63 +473,170 @@ private:
         if (editors.size() == 1) app.push(makeEditorScreen(app, title.saves.front(), editors.front()));
     }
 
+    // Installed editors, plus editors the repositories offer but that are not installed.
+    void buildEditorRows(App& app) {
+        const std::string current = app.platform().gamePlatform();
+        editorRows_.clear();
+        editorChoices_ = {{"games", tr("Game editors"), kKindGroup}, {"generic", tr("Generic"), kKindGroup}};
+        const auto addConsole = [&](const std::string& platform) {
+            if (platform != std::string(st::kAnyTitle) &&
+                std::ranges::none_of(editorChoices_, [&](const FilterChoice& c) { return c.id == platform; }))
+                editorChoices_.push_back({platform, st::platformDisplayName(platform), kConsoleGroup});
+        };
+        std::set<std::string> installedIds;
+        for (const auto& editor : editors_) {
+            const auto& manifest = editor.manifest;
+            installedIds.insert(manifest.id);
+            EditorRow row;
+            row.id = manifest.id;
+            row.name = manifest.name;
+            row.version = manifest.version;
+            row.library = manifest.library();
+            row.generic = manifest.generic();
+            for (const auto& platform : manifest.platforms()) {
+                row.platformIds.insert(platform);
+                addConsole(platform);
+            }
+            const auto update = std::ranges::find_if(editorUpdates_, [&](const st::EditorUpdate& u) { return u.editor->id == manifest.id; });
+            if (update != editorUpdates_.end()) {
+                row.status = EditorStatus::Updatable;
+                row.updateVersion = update->editor->version;
+                row.repoUrl = update->repo->url;
+            }
+            row.consoleRank = consoleRank(current, row.platformIds);
+            row.platformsLabel = platformsLabelOf(row.platformIds, row.library);
+            row.search = lowerAscii(row.name) + "\n" + lowerAscii(row.id);
+            for (const auto& game : manifest.games) row.search += "\n" + lowerAscii(game.name) + "\n" + lowerAscii(game.titleId);
+            editorRows_.push_back(std::move(row));
+        }
+        // Editors a repository lists but that are not installed: the newest version of each id, once.
+        std::map<std::string, EditorRow> installable;
+        for (const auto& repo : app.catalog().repos()) {
+            if (!repo.enabled) continue;
+            for (const auto& entry : repo.index.editors) {
+                if (installedIds.contains(entry.id)) continue;
+                if (const auto it = installable.find(entry.id); it != installable.end()) {
+                    const auto have = st::Version::parse(it->second.version);
+                    const auto maybe = st::Version::parse(entry.version);
+                    if (have && maybe && !(*maybe > *have)) continue;
+                }
+                EditorRow row;
+                row.id = entry.id;
+                row.name = entry.name;
+                row.version = entry.version;
+                row.library = entry.library();
+                row.generic = std::ranges::any_of(entry.games, &st::GameTarget::generic);
+                row.repoUrl = repo.url;
+                row.status = EditorStatus::Installable;
+                for (const auto& game : entry.games) {
+                    row.platformIds.insert(game.platform);
+                    addConsole(game.platform);
+                }
+                row.consoleRank = consoleRank(current, row.platformIds);
+                row.platformsLabel = platformsLabelOf(row.platformIds, row.library);
+                row.search = lowerAscii(row.name) + "\n" + lowerAscii(row.id);
+                for (const auto& game : entry.games) row.search += "\n" + lowerAscii(game.name) + "\n" + lowerAscii(game.titleId);
+                installable.insert_or_assign(entry.id, std::move(row));
+            }
+        }
+        for (auto& [id, row] : installable) editorRows_.push_back(std::move(row));
+    }
+
+    void sortEditorRows(std::vector<const EditorRow*>& rows, const std::string& mode) const {
+        const auto byName = [](const EditorRow* a, const EditorRow* b) {
+            if (lessNoCase(a->name, b->name)) return true;
+            if (lessNoCase(b->name, a->name)) return false;
+            return a->id < b->id;
+        };
+        if (mode == "name") {
+            std::ranges::stable_sort(rows, byName);
+        } else if (mode == "console") {
+            std::ranges::stable_sort(rows, [&](const EditorRow* a, const EditorRow* b) {
+                if (a->consoleRank != b->consoleRank) return a->consoleRank < b->consoleRank;
+                return byName(a, b);
+            });
+        } else {  // status: updatable, then installable, then installed
+            std::ranges::stable_sort(rows, [&](const EditorRow* a, const EditorRow* b) {
+                if (a->status != b->status) return static_cast<int>(a->status) < static_cast<int>(b->status);
+                return byName(a, b);
+            });
+        }
+    }
+
     void drawEditors(App& app) {
         if (!app.modalOpen() && ui::pressed(ui::Button::Minus)) app.refreshRepos(true);
+        if (!app.modalOpen() && ui::pressed(ui::Button::Y)) {
+            auto& sort = app.settings().editorSort;
+            sort = kEditorSorts[(editorSortIndex(sort) + 1) % std::size(kEditorSorts)].id;
+            app.saveSettings();
+            app.toast(trf("Sorted by {}", trc(kEditorSorts[editorSortIndex(sort)].label)));
+        }
         // Reading the list copies every manifest: only when something changed.
         if (editorsRevision_ != app.listRevision()) {
             editorsBroken_.clear();
             editors_ = app.editors().list(&editorsBroken_);
             editorUpdates_ = app.catalog().findUpdates(app.editors().installedVersions());
             editorsRevision_ = app.listRevision();
-            editorChoices_ = {{"games", tr("Game editors"), kKindGroup}, {"generic", tr("Generic"), kKindGroup}};
-            for (const auto& editor : editors_)
-                for (const auto& platform : editor.manifest.platforms())
-                    if (std::ranges::none_of(editorChoices_, [&](const FilterChoice& c) { return c.id == platform; }))
-                        editorChoices_.push_back({platform, st::platformDisplayName(platform), kConsoleGroup});
+            buildEditorRows(app);
         }
         const auto& broken = editorsBroken_;
-        const auto& editors = editors_;
-        const auto& updates = editorUpdates_;
-        if (editors.empty() && broken.empty()) {
+        if (editorRows_.empty() && broken.empty()) {
             ui::emptyState(tr("No editors installed"), trf("Editor folder: {}", ui::displayPath(st::pathToUtf8(app.editors().root()))));
             return;
         }
         const auto& choices = editorChoices_;
         drawFilterRows(app, editorFilter_, choices, tr("Name or game"));
+
+        // Update all: one row at the top when any installed editor has a newer version in its repository.
+        const auto updatable = std::ranges::count_if(editorRows_, [](const EditorRow& r) { return r.status == EditorStatus::Updatable; });
+        if (updatable) {
+            if (ui::row("##updateall", trf("Update all ({})", updatable), "", ui::color::Accent).activated) {
+                std::vector<UpdateItem> items;
+                for (const auto& update : editorUpdates_) items.push_back({update.repo->url, *update.editor});
+                app.confirm(tr("Update all editors?"), trf("{} will be downloaded and installed.", items.size()), tr("Update all"),
+                            [items](App& app) mutable { updateNext(app, std::move(items), 0, 0, 0); });
+            }
+            ImGui::Spacing();
+        }
+
         const auto query = lowerAscii(editorFilter_.query);
-        bool any = false;
-        for (const auto& editor : editors) {
-            const auto& manifest = editor.manifest;
+        std::vector<const EditorRow*> shown;
+        for (const auto& row : editorRows_) {
             const bool kind = editorFilter_.passes(choices, kKindGroup, [&](const std::string& id) {
-                return id == "generic" ? manifest.generic() : !manifest.library() && !manifest.generic();
+                return id == "generic" ? row.generic : !row.library && !row.generic;
             });
             const bool console = editorFilter_.passes(choices, kConsoleGroup, [&](const std::string& id) {
                 // An editor for any console also runs on the one picked.
-                const auto platforms = manifest.platforms();
-                return !manifest.library() &&
-                       (std::ranges::contains(platforms, id) || std::ranges::contains(platforms, std::string(st::kAnyTitle)));
+                return !row.library && (row.platformIds.contains(id) || row.platformIds.contains(std::string(st::kAnyTitle)));
             });
             if (!kind || !console) continue;
-            if (!query.empty() && !containsNoCase(manifest.name, query) && !containsNoCase(manifest.id, query) &&
-                std::ranges::none_of(manifest.games, [&](const st::GameTarget& game) {
-                    return containsNoCase(game.name, query) || containsNoCase(game.titleId, query);
-                }))
-                continue;
-            any = true;
-            std::string platforms;
-            for (const auto& platform : editor.manifest.platforms())
-                platforms += (platforms.empty() ? "" : ", ") + st::platformDisplayName(platform);
-            if (editor.manifest.library()) platforms = tr("Library");
-            const auto update = std::ranges::find_if(updates, [&](const st::EditorUpdate& u) { return u.editor->id == editor.manifest.id; });
-            const bool hasUpdate = update != updates.end();
-            const std::string value = hasUpdate ? std::string(ui::glyph("\xE2\x86\x91", "^")) + " v" + update->editor->version
-                                                : "v" + editor.manifest.version;
-            if (ui::row(editor.manifest.id.c_str(), editor.manifest.name + "  |  " + platforms, value,
-                        hasUpdate ? ui::color::Accent : ui::color::TextDim)
-                    .activated)
-                app.push(makeEditorDetailScreen(editor.manifest.id));
+            if (!query.empty() && row.search.find(query) == std::string::npos) continue;
+            shown.push_back(&row);
         }
-        if (!any) ui::dimText(tr("No editors match."));
+        sortEditorRows(shown, app.settings().editorSort);
+
+        for (const auto* row : shown) {
+            std::string value;
+            ImU32 color = ui::color::TextDim;
+            switch (row->status) {
+            case EditorStatus::Updatable:
+                value = std::string(ui::glyph("\xE2\x86\x91", "^")) + " v" + row->updateVersion;
+                color = ui::color::Accent;
+                break;
+            case EditorStatus::Installable:
+                value = tr("Install") + ("  v" + row->version);
+                color = ui::color::Accent;
+                break;
+            case EditorStatus::Installed:
+                value = "v" + row->version;
+                break;
+            }
+            if (ui::row(row->id.c_str(), row->name + "  |  " + row->platformsLabel, value, color).activated) {
+                if (row->status == EditorStatus::Installable) app.push(makeRepoEditorScreen(row->repoUrl, row->id));
+                else app.push(makeEditorDetailScreen(row->id));
+            }
+        }
+        if (shown.empty()) ui::dimText(tr("No editors match."));
         for (const auto& item : broken) {
             if (ui::row(st::pathToUtf8(item.directory).c_str(), st::pathToUtf8(item.directory.filename()), tr("Broken"), ui::color::Danger).activated)
                 app.showMessage(tr("Editor could not be loaded"), item.error);
@@ -845,6 +1056,7 @@ private:
     std::vector<st::BrokenEditor> editorsBroken_;
     std::vector<st::EditorUpdate> editorUpdates_;
     std::vector<FilterChoice> editorChoices_;
+    std::vector<EditorRow> editorRows_;
     std::uint64_t editorsRevision_ = ~std::uint64_t{0};
     bool tabChanged_ = false;
     std::vector<std::string> languages_;
